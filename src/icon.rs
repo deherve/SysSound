@@ -115,7 +115,7 @@ pub fn write_ico(path: &std::path::Path) -> std::io::Result<()> {
         blob.extend_from_slice(&32u16.to_le_bytes()); // bpp
         blob.extend_from_slice(&0u32.to_le_bytes()); // compression
         let xor_len = (*s) * (*s) * 4;
-        let mask_row = ((*s + 31) / 32) * 4;
+        let mask_row = (*s).div_ceil(32) * 4;
         let and_len = mask_row * (*s);
         blob.extend_from_slice(&(xor_len + and_len).to_le_bytes()); // biSizeImage
         blob.extend_from_slice(&[0u8; 16]); // rest of header
@@ -130,7 +130,7 @@ pub fn write_ico(path: &std::path::Path) -> std::io::Result<()> {
             }
         }
         // AND mask rows (0 = opaque)
-        blob.extend(std::iter::repeat(0u8).take(and_len as usize));
+        blob.extend(std::iter::repeat_n(0u8, and_len as usize));
         blobs.push(blob);
     }
     // ICONDIR entries

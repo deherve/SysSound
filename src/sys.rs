@@ -48,8 +48,20 @@ pub fn init() {
     }
 }
 
+thread_local! {
+    static ENUM: std::cell::OnceCell<std::mem::ManuallyDrop<IMMDeviceEnumerator>> = const { std::cell::OnceCell::new() };
+}
+
+/// The device enumerator, created once per thread (creating it cost most of every session/device query).
+/// COM objects belong to their thread's apartment; this one is never released, so a thread ending cannot touch COM after CoUninitialize.
 fn enumerator() -> Option<IMMDeviceEnumerator> {
-    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() }
+    ENUM.with(|c| {
+        if c.get().is_none() {
+            let e: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()? };
+            let _ = c.set(std::mem::ManuallyDrop::new(e));
+        }
+        c.get().map(|e| (**e).clone())
+    })
 }
 
 fn dev_id(d: &IMMDevice) -> Option<String> {
@@ -135,15 +147,16 @@ fn proc_name(pid: u32) -> String {
 }
 
 /// Visits the audio sessions of every active output device (an app can be set to any of them, e.g. Discord).
-/// The flag tells whether the session is on the default device, i.e. the one the engine listens to.
-fn each_session(mut f: impl FnMut(u32, &IAudioSessionControl2, bool)) {
+/// The flag tells whether the session is on the default device, i.e. the one the engine listens to
+/// (only looked up when `need_default`: it costs a service call per device).
+fn each_session(need_default: bool, mut f: impl FnMut(u32, &IAudioSessionControl2, bool)) {
     unsafe {
         let Some(e) = enumerator() else { return };
-        let def = default_id();
+        let def = if need_default { default_id() } else { None };
         let Ok(devs) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return };
         for i in 0..devs.GetCount().unwrap_or(0) {
             let Ok(d) = devs.Item(i) else { continue };
-            let is_def = dev_id(&d) == def;
+            let is_def = need_default && dev_id(&d) == def;
             let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
             let Ok(en) = m.GetSessionEnumerator() else { continue };
             for k in 0..en.GetCount().unwrap_or(0) {
@@ -158,7 +171,9 @@ fn each_session(mut f: impl FnMut(u32, &IAudioSessionControl2, bool)) {
 
 pub fn sessions() -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
-    each_session(|pid, c, is_def| unsafe {
+    let own = std::process::id();
+    each_session(true, |pid, c, is_def| unsafe {
+        if pid == own { return; } // SysSound's own output stream is not an app to mix (or duck)
         if c.GetState().map(|s| s == AudioSessionStateExpired).unwrap_or(true) { return; }
         let Ok(v) = c.cast::<ISimpleAudioVolume>() else { return };
         let peak = c.cast::<IAudioMeterInformation>().and_then(|m| m.GetPeakValue()).unwrap_or(0.0);
@@ -191,7 +206,7 @@ pub fn sessions() -> Vec<Session> {
 /// (pid, peak 0..1) of every playing session, without the slower name lookup: polled at 10 Hz by the ducking detector.
 pub fn session_peaks() -> Vec<(u32, f32)> {
     let mut out: Vec<(u32, f32)> = vec![];
-    each_session(|pid, c, _| unsafe {
+    each_session(false, |pid, c, _| unsafe {
         let peak = c.cast::<IAudioMeterInformation>().and_then(|m| m.GetPeakValue()).unwrap_or(0.0);
         match out.iter_mut().find(|s| s.0 == pid) {
             Some(s) => s.1 = s.1.max(peak),
@@ -229,7 +244,7 @@ pub fn running_voice_apps() -> Vec<String> {
 }
 
 pub fn set_app(pids: &[u32], volume: f32, muted: bool) {
-    each_session(|p, c, _| unsafe {
+    each_session(false, |p, c, _| unsafe {
         if pids.contains(&p) {
             if let Ok(v) = c.cast::<ISimpleAudioVolume>() {
                 let _ = v.SetMasterVolume(volume, std::ptr::null());
@@ -461,4 +476,27 @@ fn seen_sessions() {
     for s in sessions() {
         println!("SEEN {} pids={:?} vol={:.2} muted={} peak={:.2} on_default={}", s.name, s.pids, s.volume, s.muted, s.peak, s.on_default);
     }
+}
+
+// Manual: cost of the audio queries the UI repeats every second (or 10 times a second with ducking).
+// `cargo test timing_probe -- --ignored --nocapture`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn timing_probe() {
+    init();
+    let t = |name: &str, f: &mut dyn FnMut()| {
+        f();
+        let n = 50;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        println!("{name}: {:.2} ms/call", t0.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    };
+    t("sessions()", &mut || { let _ = sessions(); });
+    t("session_peaks()", &mut || { let _ = session_peaks(); });
+    t("running_voice_apps()", &mut || { let _ = running_voice_apps(); });
+    t("devices()", &mut || { let _ = devices(); });
+    t("default_id()", &mut || { let _ = default_id(); });
 }

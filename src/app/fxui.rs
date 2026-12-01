@@ -17,6 +17,7 @@ fn focus_ring(ui: &egui::Ui, rect: Rect, resp: &egui::Response, radius: f32) {
 
 /// Thin track + ring handle, 24 px hit height. Arrow keys step it while it has focus; `name` is what a screen reader reads.
 /// `tick` marks a reference value (e.g. 100 %).
+#[allow(clippy::too_many_arguments)]
 fn fx_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, lo: f32, hi: f32, w: f32, tick: Option<f32>, show: bool, name: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click_and_drag());
     let mut changed = false;
@@ -140,7 +141,7 @@ fn clip_to(ui: &egui::Ui, text: &str, width: f32, size: f32) -> String {
     let chars: Vec<char> = text.chars().collect();
     let (mut lo, mut hi) = (0usize, chars.len());
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         if fits(&(chars[..mid].iter().collect::<String>() + "…")) {
             lo = mid;
         } else {
@@ -270,23 +271,13 @@ impl App {
                     let (w, h) = (ui.available_width(), self.view_h.clamp(300.0, 900.0));
                     glass(ui, w, h, |ui| self.fx_apps(ui));
                 }
-                // SYSSOUND_PAGE=2 (screenshots only): preview of the hover mini window inside the main window
+                // SYSSOUND_PAGE=2 (screenshot builds): preview of the hover mini window inside the main window
+                #[cfg(feature = "shots")]
                 2 => {
                     let (mut c, mut o) = (false, false);
                     egui::Frame::none().fill(pal().bg).stroke(Stroke::new(1.0_f32, pal().accent.gamma_multiply(0.55))).inner_margin(12.0).show(ui, |ui| {
                         ui.set_width(306.0);
                         self.flyout_ui(ui, &mut c, &mut o);
-                    });
-                }
-                // SYSSOUND_PAGE=3 (checks): measures the mini window content height inside a box of height SYSSOUND_H
-                3 => {
-                    let h: f32 = std::env::var("SYSSOUND_H").ok().and_then(|v| v.parse().ok()).unwrap_or(400.0);
-                    let (mut c, mut o) = (false, false);
-                    ui.allocate_ui(vec2(330.0, h), |ui| {
-                        ui.set_max_size(vec2(330.0, h));
-                        let top = ui.min_rect().top();
-                        self.flyout_ui(ui, &mut c, &mut o);
-                        let _ = std::fs::write("shots/h.txt", format!("{}", ui.min_rect().bottom() - top));
                     });
                 }
                 _ => self.fx_main(ui),
@@ -534,6 +525,7 @@ impl App {
     }
 
     /// EQ curve: drag a point = gain, drag a ring = bandwidth (Q).
+    #[allow(clippy::needless_range_loop)] // the loops index several parallel arrays
     fn fx_eq(&mut self, ui: &mut egui::Ui, p: &Pal, h: f32) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         ui.painter().rect_filled(rect, p.round, p.panel2);
@@ -641,7 +633,7 @@ impl App {
             ui.label(T::new("SysSound").size(18.0).strong().color(C::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let on = self.engine_on;
-                if icon_button(ui, 26.0, |pt, r, c| draw_power(pt, r, c), if on { p.accent } else { C::from_gray(120) }, C::WHITE, tr("Activer / désactiver SysSound", "Turn SysSound on / off")).on_hover_text(tr("Activer / désactiver SysSound", "Turn SysSound on / off")).clicked() {
+                if icon_button(ui, 26.0, draw_power, if on { p.accent } else { C::from_gray(120) }, C::WHITE, tr("Activer / désactiver SysSound", "Turn SysSound on / off")).on_hover_text(tr("Activer / désactiver SysSound", "Turn SysSound on / off")).clicked() {
                     tray_toggle();
                     // update() stores self.engine_on back into ENGINE_ON at its end: sync first or the toggle is undone
                     self.engine_on = ENGINE_ON.load(std::sync::atomic::Ordering::SeqCst);

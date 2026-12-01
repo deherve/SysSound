@@ -12,12 +12,9 @@ fn main() {
         sys::wait_exit(pid);
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
-    let mut screenshot: Option<String> = None;
-    if let Some(pos) = args.iter().position(|a| a == "--screenshot") {
-        screenshot = args.get(pos + 1).cloned();
-    }
-
-    if let Some(path) = screenshot {
+    // Screenshot builds (`--features shots`): `--screenshot out.png` renders one frame to a file and quits.
+    #[cfg(feature = "shots")]
+    if let Some(path) = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)) {
         std::env::set_var("EFRAME_SCREENSHOT_TO", path);
     }
 
@@ -104,7 +101,13 @@ fn spawn_guard() {
     }
 }
 
-/// SYSSOUND_SIZE=900x600 opens the window at that size (layout checks with --screenshot).
+/// SYSSOUND_SIZE=900x600 opens the window at that size (layout checks with --screenshot, `shots` builds only).
+#[cfg(not(feature = "shots"))]
+fn test_size() -> Option<[f32; 2]> {
+    None
+}
+
+#[cfg(feature = "shots")]
 fn test_size() -> Option<[f32; 2]> {
     let v = std::env::var("SYSSOUND_SIZE").ok()?;
     let (w, h) = v.split_once('x')?;

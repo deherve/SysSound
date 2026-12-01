@@ -4,6 +4,16 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.1.4
+
+Nettoyage et optimisation après audit.
+
+- SysSound n'apparaît plus dans sa propre liste d'applications (il ne peut plus être baissé ni coupé par le ducking ou le mixeur).
+- Les réglages n'enregistrent plus les processus sans nom (« PID 123 ») ni les copies de développement ; les anciennes entrées disparaissent au prochain enregistrement.
+- Lecture des réglages plus stricte (liste de la mauvaise taille, texte ou valeur invalide : ignorée au lieu de fausser les curseurs).
+- Requête des niveaux sonores du ducking environ 33 % plus rapide (4,1 ms au lieu de 6,1 ms par appel).
+- Code : réglage `eq_enabled` inutile supprimé, deux fonctionnalités Windows inutilisées retirées, mode capture d'écran et variables de test sortis de la version publiée (option de compilation `shots`), remarques Clippy corrigées. 3 nouveaux tests (calcul des volumes et du boost, lecture des réglages, applications mémorisées).
+
 ## 0.1.3
 
 - Mises à jour : si la première vérification échoue (réseau pas encore prêt au démarrage, GitHub injoignable), elle est refaite toutes les 2 minutes au lieu d'attendre 6 heures ; ensuite une vérification par heure. Un bouton « Rechercher » dans Paramètres lance une vérification immédiate et affiche le résultat.

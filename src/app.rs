@@ -29,11 +29,13 @@ pub struct AppEntry {
 // (a hidden window may not run `update`, so Open / On-Off / Quit act directly from the handler).
 static ENGINE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+type Target = std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>;
+
 struct Ctl {
     restore: Option<String>,
     virt: Option<(String, String)>,
     out: Option<String>,
-    target: Option<std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>>,
+    target: Option<Target>,
 }
 static CTL: std::sync::Mutex<Ctl> = std::sync::Mutex::new(Ctl { restore: None, virt: None, out: None, target: None });
 
@@ -73,6 +75,27 @@ fn restore_ducked() {
             }
         }
     }
+}
+
+/// Engine gain: the highest level wanted (1.0 = 100 %) among the apps playing through the engine, at least 1.0.
+fn engine_gain(levels: impl Iterator<Item = f32>) -> f32 {
+    levels.fold(1.0, f32::max)
+}
+
+/// Windows session volume for an app wanting `volume` % : the engine multiplies by `gain`, so divide it out (a session caps at 100 %).
+fn session_level(volume: f32, gain: f32, on_engine: bool) -> f32 {
+    (volume / 100.0 / if on_engine { gain } else { 1.0 }).min(1.0)
+}
+
+/// "1,2,3" -> N numbers clamped to lo..=hi; None when the count is wrong or a value is not a finite number.
+fn parse_floats<const N: usize>(v: &str, lo: f32, hi: f32) -> Option<[f32; N]> {
+    let g: Vec<f32> = v.split(',').map(|x| x.trim().parse::<f32>().ok().filter(|x| x.is_finite())).collect::<Option<_>>()?;
+    <[f32; N]>::try_from(g).ok().map(|a| a.map(|x| x.clamp(lo, hi)))
+}
+
+/// Apps whose volume is worth remembering: not unnamed processes ("PID 123") nor SysSound's own builds.
+fn remember(name: &str) -> bool {
+    !name.starts_with("PID ") && !name.to_lowercase().starts_with("syssound")
 }
 
 /// One smoothing step of the ducking gain: fast attack (3/s), slow release (0.8/s), snaps back to exactly 1.0.
@@ -144,7 +167,6 @@ pub struct App {
     engine_on: bool,
     virt: Option<sys::Device>,
     gain: f32,
-    eq_enabled: bool,
     presets: Vec<presets::Preset>,
     n_builtin: usize,
     dirty: bool,
@@ -212,7 +234,6 @@ impl Default for App {
             engine_on: true,
             virt: None,
             gain: 1.0,
-            eq_enabled: true,
             presets: presets::load(),
             n_builtin: presets::BUILTIN.len(),
             dirty: false,
@@ -259,13 +280,6 @@ impl Default for App {
             styled: false,
             page: 0,
         };
-        // Manual check of the flyout without a tray hover: SYSSOUND_FLYOUT=1
-        if std::env::var("SYSSOUND_FLYOUT").is_ok() {
-            if let Ok(mut f) = FLY.lock() {
-                f.open = true;
-                f.pos = (1000.0, 700.0);
-            }
-        }
         // No engine while taking a check screenshot: it would switch the real default device.
         if std::env::var("EFRAME_SCREENSHOT_TO").is_err() {
             a.engine = Some(Engine::start());
@@ -274,21 +288,39 @@ impl Default for App {
         a.load_settings();
         ENGINE_ON.store(a.engine_on, std::sync::atomic::Ordering::SeqCst); // the saved ON/OFF state was never applied
         a.prev_engine_on = a.engine_on;
-        if let Ok(v) = std::env::var("SYSSOUND_PAGE") {
-            a.page = v.parse().unwrap_or(0); // checks / screenshots
-        }
-        match std::env::var("SYSSOUND_PANEL").as_deref() {
-            Ok("settings") => a.panel = Panel::Settings, // screenshots
-            Ok("about") => a.panel = Panel::About,
-            _ => {}
-        }
+        #[cfg(feature = "shots")]
+        a.test_hooks();
         a.refresh();
         if std::env::var("EFRAME_SCREENSHOT_TO").is_err() {
             update::spawn_checker();
-        } else if let Ok(v) = std::env::var("SYSSOUND_FAKE_UPDATE") {
-            *update::NEW.lock().unwrap() = Some(v); // screenshots only
         }
         a
+    }
+
+}
+
+impl App {
+    /// Screenshot builds only (`--features shots`): environment switches to reach every screen without clicking.
+    /// SYSSOUND_PAGE=0|1|2|3, SYSSOUND_PANEL=settings|about, SYSSOUND_FAKE_UPDATE=0.9.9, SYSSOUND_FLYOUT=1.
+    #[cfg(feature = "shots")]
+    fn test_hooks(&mut self) {
+        if let Ok(v) = std::env::var("SYSSOUND_PAGE") {
+            self.page = v.parse().unwrap_or(0);
+        }
+        match std::env::var("SYSSOUND_PANEL").as_deref() {
+            Ok("settings") => self.panel = Panel::Settings,
+            Ok("about") => self.panel = Panel::About,
+            _ => {}
+        }
+        if let Ok(v) = std::env::var("SYSSOUND_FAKE_UPDATE") {
+            *update::NEW.lock().unwrap() = Some(v);
+        }
+        if std::env::var("SYSSOUND_FLYOUT").is_ok() {
+            if let Ok(mut f) = FLY.lock() {
+                f.open = true;
+                f.pos = (1000.0, 700.0);
+            }
+        }
     }
 }
 
@@ -655,7 +687,7 @@ impl App {
         if restore {
             self.apply_volumes();
         }
-        for a in &self.apps {
+        for a in self.apps.iter().filter(|a| remember(&a.name)) {
             self.saved_apps.insert(a.name.clone(), (a.volume, a.muted));
         }
         self.save_settings();
@@ -672,8 +704,8 @@ impl App {
         }
         let b = |v: bool| v as u8;
         let mut t = format!(
-            "eq_enabled={}\nengine_on={}\nlock_output={}\neq_gain={}\npreset={}\ndirty={}\n",
-            b(self.eq_enabled), b(self.engine_on), b(self.lock_output),
+            "engine_on={}\nlock_output={}\neq_gain={}\npreset={}\ndirty={}\n",
+            b(self.engine_on), b(self.lock_output),
             self.eq_gain.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","),
             self.presets[self.eq_selected_preset].0.replace('\n', " "), b(self.dirty),
         );
@@ -686,7 +718,7 @@ impl App {
             t += &format!("duck_prio={}|{}\n", n.replace(['|', '\n'], " "), b(*v));
         }
         t += &format!("auto_switch={}\nlang={}\n", b(self.auto_switch), LANG.load(std::sync::atomic::Ordering::Relaxed));
-        for (n, (v, m)) in &self.saved_apps {
+        for (n, (v, m)) in self.saved_apps.iter().filter(|(n, _)| remember(n)) {
             t += &format!("app={}|{}|{}\n", n.replace(['|', '\n'], " "), v, b(*m));
         }
         if t == self.last_saved {
@@ -706,17 +738,14 @@ impl App {
             let Some((k, v)) = l.split_once('=') else { continue };
             let on = v == "1";
             match k {
-                "eq_enabled" => self.eq_enabled = on,
                 "fx" => {
-                    let g: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                    if let Ok(g) = <[f32; 6]>::try_from(g) {
-                        self.fx = g.map(|x| x.clamp(0.0, 10.0));
+                    if let Some(g) = parse_floats(v, 0.0, 10.0) {
+                        self.fx = g;
                     }
                 }
                 "eq_q" => {
-                    let g: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                    if let Ok(g) = <[f32; EQ_BANDS]>::try_from(g) {
-                        self.eq_q = g.map(|x| x.clamp(0.3, 6.0));
+                    if let Some(g) = parse_floats(v, 0.3, 6.0) {
+                        self.eq_q = g;
                     }
                 }
                 "engine_on" => self.engine_on = on,
@@ -744,14 +773,13 @@ impl App {
                     }
                 }
                 "eq_gain" => {
-                    let g: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-                    if let Ok(g) = <[f32; EQ_BANDS]>::try_from(g) {
-                        self.eq_gain = g.map(|x| x.clamp(-12.0, 12.0));
+                    if let Some(g) = parse_floats(v, -12.0, 12.0) {
+                        self.eq_gain = g;
                     }
                 }
                 "app" => {
                     let p: Vec<&str> = v.split('|').collect();
-                    if let (3, Ok(vol)) = (p.len(), p.get(1).unwrap_or(&"").parse::<f32>()) {
+                    if let (3, Ok(vol), true) = (p.len(), p.get(1).unwrap_or(&"").parse::<f32>(), remember(p[0])) {
                         self.saved_apps.insert(p[0].to_string(), (vol.clamp(0.0, 150.0), p[2] == "1"));
                     }
                 }
@@ -770,10 +798,10 @@ impl App {
                 a.volume = a.volume.min(100.0);
             }
         });
-        self.gain = if engine { self.apps.iter().filter(|a| a.on_engine).map(|a| a.volume / 100.0).fold(1.0, f32::max) } else { 1.0 };
+        self.gain = if engine { engine_gain(self.apps.iter().filter(|a| a.on_engine).map(|a| a.volume / 100.0)) } else { 1.0 };
         let mut orig = Vec::with_capacity(self.apps.len());
         for a in &self.apps {
-            let base = (a.volume / 100.0 / if a.on_engine { self.gain } else { 1.0 }).min(1.0);
+            let base = session_level(a.volume, self.gain, a.on_engine);
             let f = if self.is_prio(&a.name) { 1.0 } else { self.duck_gain };
             sys::set_app(&a.pids, base * f, a.muted);
             orig.push((a.pids.clone(), base, a.muted));
@@ -788,7 +816,7 @@ impl App {
     fn push_params(&self) {
         if let Some(e) = &self.engine {
             let mut p = Params {
-                gains: if !self.eq_enabled { [0.0; EQ_BANDS] } else { self.eq_gain },
+                gains: self.eq_gain,
                 q: self.eq_q,
                 bass: self.fx[0],
                 surround: self.fx[1],
@@ -956,7 +984,38 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::duck_step;
+    use super::{duck_step, engine_gain, parse_floats, remember, session_level};
+
+    #[test]
+    fn boost_is_split_between_the_engine_and_the_session() {
+        let g = engine_gain([1.0, 1.5, 0.4].into_iter());
+        assert_eq!(g, 1.5);
+        assert_eq!(engine_gain(std::iter::empty()), 1.0);
+        assert_eq!(engine_gain([0.3, 0.8].into_iter()), 1.0); // never attenuates globally
+        assert_eq!(session_level(150.0, g, true), 1.0);
+        assert!((session_level(100.0, g, true) * g - 1.0).abs() < 1e-6, "net level must stay the wanted one");
+        assert_eq!(session_level(150.0, g, false), 1.0); // an app off the engine cannot exceed 100 %
+        assert_eq!(session_level(0.0, g, true), 0.0);
+    }
+
+    #[test]
+    fn settings_lists_are_validated_and_clamped() {
+        assert_eq!(parse_floats::<3>("1,2,3", 0.0, 10.0), Some([1.0, 2.0, 3.0]));
+        assert_eq!(parse_floats::<3>("-5, 20 ,3", 0.0, 10.0), Some([0.0, 10.0, 3.0]));
+        assert_eq!(parse_floats::<3>("1,2", 0.0, 10.0), None);
+        assert_eq!(parse_floats::<3>("1,2,3,4", 0.0, 10.0), None);
+        assert_eq!(parse_floats::<2>("1,abc", 0.0, 10.0), None);
+        assert_eq!(parse_floats::<2>("1,NaN", 0.0, 10.0), None);
+        assert_eq!(parse_floats::<2>("", 0.0, 10.0), None);
+    }
+
+    #[test]
+    fn only_real_apps_are_remembered() {
+        assert!(remember("Firefox") && remember("Discord"));
+        assert!(!remember("PID 10008"));
+        assert!(!remember("Syssound") && !remember("Syssound-7b77cab91c37f2b3"));
+    }
+
     #[test]
     fn ducking_attacks_fast_and_releases_slowly_back_to_exactly_one() {
         let mut g = 1.0;
