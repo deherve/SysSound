@@ -53,7 +53,7 @@ Pour régénérer les captures d'écran du dépôt, une version spéciale est n�
 
 ```powershell
 cargo build --release --features shots --target-dir target-shots
-target-shotselease\syssound.exe --screenshot docs/main.png
+target-shots/release/syssound.exe --screenshot docs/main.png
 ```
 
 Variables de test : `SYSSOUND_PAGE` (0, 1, 2), `SYSSOUND_PANEL` (settings, about), `SYSSOUND_SIZE` (ex. 900x600), `SYSSOUND_FAKE_UPDATE` (ex. 0.9.9).
