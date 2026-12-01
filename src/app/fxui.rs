@@ -790,6 +790,23 @@ impl App {
                     fx_switch(ui, &mut self.lock_output, tr("Verrouiller la sortie", "Lock output"));
                     ui.label(T::new(tr("remet la sortie choisie si Windows la change", "puts the chosen output back if Windows changes it")).size(12.0).color(p.dim));
                 });
+                let st = update::status();
+                setting_row(ui, tr("Mises à jour", "Updates"), |ui| {
+                    if ui.button(tr("Rechercher", "Check now")).clicked() {
+                        update::check_now();
+                    }
+                    let txt = match st {
+                        1 => tr("vérification…", "checking…"),
+                        2 => tr("SysSound est à jour", "SysSound is up to date"),
+                        3 => tr("échec : GitHub injoignable, nouvel essai automatique", "failed: GitHub unreachable, retrying automatically"),
+                        4 => tr("une version plus récente existe", "a newer version exists"),
+                        _ => "",
+                    };
+                    ui.label(T::new(txt).size(12.0).color(if st == 3 { p.warn } else { p.dim }));
+                });
+                if st == 1 {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                }
                 let newer = update::NEW.lock().ok().and_then(|n| n.clone());
                 setting_row(ui, "Version", |ui| {
                     ui.label(T::new(format!("SysSound {}", update::CURRENT)).size(13.0));

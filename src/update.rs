@@ -1,6 +1,6 @@
 //! Update check: asks GitHub for the latest release tag (through the curl.exe shipped with Windows 10+, no extra
 //! dependency, nothing about the user is sent) and remembers a newer version. The user installs it from the release page.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -43,22 +43,47 @@ fn fetch() -> Option<String> {
     tag_of(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// Checks 20 s after start, then every 6 h.
-pub fn spawn_checker() {
-    std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_secs(20));
-        if let Some(tag) = fetch() {
-            if is_newer(&tag, CURRENT) {
-                let v = tag.trim_start_matches('v').to_string();
-                if let Ok(mut n) = NEW.lock() {
-                    if n.as_deref() != Some(&v) {
-                        *n = Some(v);
-                        FRESH.store(true, Ordering::SeqCst);
-                    }
+/// 0 = never checked, 1 = checking, 2 = up to date, 3 = failed (no connection...), 4 = newer version found
+static STATUS: AtomicU8 = AtomicU8::new(0);
+
+pub fn status() -> u8 {
+    STATUS.load(Ordering::SeqCst)
+}
+
+fn check_once() {
+    STATUS.store(1, Ordering::SeqCst);
+    let st = match fetch() {
+        None => 3,
+        Some(tag) if is_newer(&tag, CURRENT) => {
+            let v = tag.trim_start_matches('v').to_string();
+            if let Ok(mut n) = NEW.lock() {
+                if n.as_deref() != Some(&v) {
+                    *n = Some(v);
+                    FRESH.store(true, Ordering::SeqCst);
                 }
             }
+            4
         }
-        std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+        Some(_) => 2,
+    };
+    STATUS.store(st, Ordering::SeqCst);
+}
+
+/// "Check now" button (the result shows in `status()`).
+pub fn check_now() {
+    if status() != 1 {
+        std::thread::spawn(check_once);
+    }
+}
+
+/// First check 20 s after start (a failure, e.g. no network yet at logon, is retried every 2 min), then every hour.
+pub fn spawn_checker() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        loop {
+            check_once();
+            std::thread::sleep(std::time::Duration::from_secs(if status() == 3 { 120 } else { 3600 }));
+        }
     });
 }
 
@@ -74,6 +99,14 @@ mod tests {
         assert!(!is_newer("0.1.1", "0.1.1"));
         assert!(!is_newer("0.1.0", "0.1.1"));
         assert!(!is_newer("garbage", "0.1.1"));
+    }
+
+    // Manuel : interroge vraiment GitHub. `cargo test update_live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn update_live() {
+        let tag = fetch();
+        println!("tag = {tag:?}, plus récent que 0.1.1 : {:?}", tag.as_deref().map(|t| is_newer(t, "0.1.1")));
     }
 
     #[test]

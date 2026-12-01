@@ -4,6 +4,10 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.1.3
+
+- Mises à jour : si la première vérification échoue (réseau pas encore prêt au démarrage, GitHub injoignable), elle est refaite toutes les 2 minutes au lieu d'attendre 6 heures ; ensuite une vérification par heure. Un bouton « Rechercher » dans Paramètres lance une vérification immédiate et affiche le résultat.
+
 ## 0.1.2
 
 Audit d'accessibilité et d'adaptation de l'interface.
