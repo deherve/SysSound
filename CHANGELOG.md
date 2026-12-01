@@ -2,6 +2,14 @@
 
 Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version publiée a un tag Git `vX.Y.Z` et une release avec son installateur.
 
+Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
+
+## 0.1.1
+
+- Détection des mises à jour : 20 s après le démarrage puis toutes les 6 h, SysSound lit le dernier tag publié sur GitHub (via `curl.exe` de Windows, aucune donnée envoyée). Si une version plus récente existe, une notification apparaît et un bouton « Mise à jour disponible » s'affiche dans la barre latérale ; il ouvre la page de téléchargement (l'installation reste manuelle).
+- Les noms de périphériques audio trop longs sont raccourcis dans les sélecteurs (ils déformaient la mise en page).
+- La version affichée dans Paramètres et À propos vient maintenant de `Cargo.toml`.
+
 ## 0.1.0
 
 Première version publiée.

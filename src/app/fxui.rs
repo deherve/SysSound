@@ -85,6 +85,12 @@ fn role_combo(ui: &mut egui::Ui, id: &str, prio: &mut bool) -> bool {
     ch
 }
 
+/// Shortens a long device name so a select never grows wider than `width` (about 7 px per character at size 14).
+fn clip(text: &str, width: f32) -> String {
+    let max = ((width - 28.0) / 7.0).max(8.0) as usize;
+    if text.chars().count() <= max { text.to_string() } else { format!("{}…", text.chars().take(max - 1).collect::<String>()) }
+}
+
 /// Fixed-width (74 px), left-aligned, clipped text cell so the sliders next to it line up.
 fn name_cell(ui: &mut egui::Ui, text: &str, color: C) {
     let (r, _) = ui.allocate_exact_size(vec2(74.0, 18.0), Sense::hover());
@@ -257,7 +263,18 @@ impl App {
                 }
             }
             let on = self.engine_on && self.active();
-            ui.add_space((ui.available_height() - 66.0).max(0.0));
+            let newer = update::NEW.lock().ok().and_then(|n| n.clone());
+            ui.add_space((ui.available_height() - 66.0 - if newer.is_some() { 48.0 } else { 0.0 }).max(0.0));
+            if let Some(v) = newer {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                ui.painter().rect_filled(r, 8.0, if resp.hovered() { p.accent } else { p.accent.gamma_multiply(0.75) });
+                ui.painter().text(r.center() - vec2(0.0, 7.0), egui::Align2::CENTER_CENTER, tr("Mise à jour disponible", "Update available"), egui::FontId::proportional(12.0), C::WHITE);
+                ui.painter().text(r.center() + vec2(0.0, 8.0), egui::Align2::CENTER_CENTER, format!("{} -> {v}", update::CURRENT), egui::FontId::proportional(11.0), C::WHITE);
+                if resp.on_hover_text(tr("Ouvrir la page de téléchargement", "Open the download page")).clicked() {
+                    sys::open_url(update::RELEASES_URL);
+                }
+                ui.add_space(8.0);
+            }
             let w = ui.available_width();
             glass(ui, w, 0.0, |ui| {
                 ui.horizontal(|ui| {
@@ -574,7 +591,7 @@ impl App {
     /// Output device select (same behaviour as the classic top bar).
     pub(super) fn device_combo(&mut self, ui: &mut egui::Ui, id: &str, width: f32) {
         let sel = self.devices.iter().find(|d| Some(&d.id) == self.pinned.as_ref()).map(|d| d.name.clone()).unwrap_or_else(|| tr("Aucun appareil", "No device").into());
-        egui::ComboBox::from_id_source(id).width(width).selected_text(T::new(sel).size(14.0)).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_source(id).width(width).selected_text(T::new(clip(&sel, width)).size(14.0)).show_ui(ui, |ui| {
             for d in &self.devices {
                 if ui.selectable_label(Some(&d.id) == self.pinned.as_ref(), &d.name).clicked() {
                     self.pinned = Some(d.id.clone());

@@ -1,6 +1,6 @@
 use crate::engine::{Engine, Params};
 use crate::i18n::{tr, LANG};
-use crate::{presets, sys};
+use crate::{presets, sys, update};
 use eframe::egui;
 
 mod fxui;
@@ -272,6 +272,11 @@ impl Default for App {
             a.page = v.parse().unwrap_or(0); // checks / screenshots
         }
         a.refresh();
+        if std::env::var("EFRAME_SCREENSHOT_TO").is_err() {
+            update::spawn_checker();
+        } else if let Ok(v) = std::env::var("SYSSOUND_FAKE_UPDATE") {
+            *update::NEW.lock().unwrap() = Some(v); // screenshots only
+        }
         a
     }
 }
@@ -321,6 +326,9 @@ impl eframe::App for App {
         if self.engine_on != self.prev_engine_on {
             self.prev_engine_on = self.engine_on;
             toast(if self.engine_on { tr("SysSound activé", "SysSound on") } else { tr("SysSound désactivé", "SysSound off") });
+        }
+        if update::take_fresh() {
+            toast(tr("Nouvelle version de SysSound disponible", "A new SysSound version is available"));
         }
         self.sync_mute();
         self.update_duck();
@@ -930,7 +938,7 @@ impl App {
 
     fn show_about(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(layouts::pal().bg).inner_margin(20.0)).show(ctx, |ui| {
-            ui.heading("SysSound 0.1.0");
+            ui.heading(format!("SysSound {}", update::CURRENT));
             ui.add_space(8.0);
             ui.label(tr("Mélangeur de volume par application, égaliseur et effets, boost au-delà de 100 %.", "Per-app volume mixer, equalizer and effects, boost above 100%."));
             ui.add_space(8.0);
@@ -969,7 +977,7 @@ impl App {
                 ui.checkbox(&mut self.auto_switch, tr("basculer automatiquement vers un appareil branché", "switch automatically to a newly connected device"));
                 ui.end_row();
                 ui.label(tr("Sortie", "Output")); ui.checkbox(&mut self.lock_output, tr("Verrouiller la sortie choisie", "Lock the chosen output")); ui.end_row();
-                ui.label("Version"); ui.label("SysSound 0.1.0"); ui.end_row();
+                ui.label("Version"); ui.label(format!("SysSound {}", update::CURRENT)); ui.end_row();
             });
         });
     }

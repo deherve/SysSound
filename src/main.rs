@@ -91,6 +91,7 @@ mod engine;
 mod presets;
 mod icon;
 mod i18n;
+mod update;
 // Tiny companion process that restores the real output if this one dies while the engine is on.
 fn spawn_guard() {
     use std::os::windows::process::CommandExt;
