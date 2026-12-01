@@ -13,11 +13,16 @@ Gestionnaire de sons pour Windows : mélangeur de volume par application, égali
 - **Ducking automatique** : quand une application « Voix » (Discord, Teams, Zoom…) parle, les autres baissent puis reviennent.
 - **Icône de la zone de notification** : mini-fenêtre au survol, coupure globale du son (menu ou clic milieu), activation/désactivation, relance.
 - **Analyseur de spectre** en temps réel.
+- **Utilisable au clavier** : flèches sur les curseurs et l'égaliseur, anneau de focus, contrôles nommés pour les lecteurs d'écran.
+- **Mises à jour** : SysSound signale une nouvelle version publiée sur GitHub (bouton dans la barre latérale, « Rechercher » dans Paramètres).
+- Interface en verre (barre latérale, panneaux Son et Applications), fenêtre redimensionnable (900 x 600 minimum, la page défile ou s'empile si elle est plus petite).
 - Français et anglais, instance unique, démarrage réduit avec Windows (option de l'installateur).
 
 | Applications et ducking | Mini-fenêtre au survol de l'icône |
 |---|---|
 | ![Applications](docs/apps.png) | ![Mini-fenêtre](docs/flyout.png) |
+
+![Paramètres](docs/settings.png)
 
 ## Installation
 
@@ -44,11 +49,20 @@ cargo build --release
 cargo test
 ```
 
+Pour régénérer les captures d'écran du dépôt, une version spéciale est nécessaire (le mode capture n'est pas dans la version publiée) :
+
+```powershell
+cargo build --release --features shots --target-dir target-shots
+target-shotselease\syssound.exe --screenshot docs/main.png
+```
+
+Variables de test : `SYSSOUND_PAGE` (0, 1, 2), `SYSSOUND_PANEL` (settings, about), `SYSSOUND_SIZE` (ex. 900x600), `SYSSOUND_FAKE_UPDATE` (ex. 0.9.9).
+
 L'installateur est décrit dans `installer/SysSound.iss` (Inno Setup 6).
 
 ## État du projet
 
-Version 0.1.x, usage personnel en cours de test. Mesuré sur un PC : environ 27 Mo de RAM (working set) et 35 ms de latence ajoutée. Pas encore validés en conditions réelles : le ducking pendant un vrai appel vocal, le comportement avec plusieurs fréquences d'échantillonnage.
+Version 0.1.x (dernière : 0.1.4), usage personnel en cours de test. Mesuré sur un PC : environ 27 Mo de RAM (working set) et 35 ms de latence ajoutée. Pas encore validés en conditions réelles : le ducking pendant un vrai appel vocal, le comportement avec plusieurs fréquences d'échantillonnage.
 
 Mises à jour : SysSound vérifie tout seul s'il existe une version plus récente sur GitHub et vous le signale (installation manuelle depuis les [Releases](https://github.com/deherve/SysSound/releases)). Numérotation : 0.1.1, 0.1.2 … 0.1.9, puis 0.2.0, et ainsi de suite. Historique : [CHANGELOG.md](CHANGELOG.md).
 
