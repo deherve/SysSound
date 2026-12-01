@@ -2,15 +2,23 @@
 //! and an Applications tab (per-app volume).
 use super::layouts::{fx_toggle, pal, Pal};
 use super::*;
-use egui::{pos2, vec2, Color32 as C, Rect, RichText as T, Sense, Stroke};
+use egui::{pos2, vec2, Color32 as C, Key, Modifiers, Rect, RichText as T, Sense, Stroke};
 
 fn dashed(painter: &egui::Painter, a: egui::Pos2, b: egui::Pos2, col: C) {
     painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, col), 4.0, 4.0));
 }
 
-/// Thin track + ring handle, value next to the handle. `tick` marks a reference value (e.g. 100 %).
-fn fx_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, lo: f32, hi: f32, w: f32, tick: Option<f32>, show: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click_and_drag());
+/// White ring around the control that has keyboard focus.
+fn focus_ring(ui: &egui::Ui, rect: Rect, resp: &egui::Response, radius: f32) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), radius, Stroke::new(2.0_f32, C::WHITE));
+    }
+}
+
+/// Thin track + ring handle, 24 px hit height. Arrow keys step it while it has focus; `name` is what a screen reader reads.
+/// `tick` marks a reference value (e.g. 100 %).
+fn fx_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, lo: f32, hi: f32, w: f32, tick: Option<f32>, show: bool, name: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() || resp.clicked() {
         if let Some(pp) = resp.interact_pointer_pos() {
@@ -19,10 +27,25 @@ fn fx_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, lo: f32, hi: f32, w: f32, 
             changed = true;
         }
     }
+    if resp.has_focus() {
+        let step = if hi - lo >= 50.0 { 5.0 } else { 1.0 };
+        let (dec, inc) = ui.input_mut(|i| {
+            (i.consume_key(Modifiers::NONE, Key::ArrowLeft) | i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowRight) | i.consume_key(Modifiers::NONE, Key::ArrowUp))
+        });
+        if inc {
+            *v = (*v + step).min(hi);
+            changed = true;
+        }
+        if dec {
+            *v = (*v - step).max(lo);
+            changed = true;
+        }
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(true, *v as f64, name));
     let t = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
     let (x0, x1, y) = (rect.left() + 8.0, rect.right() - 8.0, rect.center().y);
     let x = x0 + (x1 - x0) * t;
-    let pt = ui.painter();
+    let pt = ui.painter().clone();
     pt.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(5.0_f32, p.panel2));
     pt.line_segment([pos2(x0, y), pos2(x, y)], Stroke::new(5.0_f32, p.accent));
     if let Some(tk) = tick {
@@ -32,8 +55,9 @@ fn fx_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, lo: f32, hi: f32, w: f32, 
     pt.circle_filled(pos2(x, y), 7.0, p.accent);
     pt.circle_filled(pos2(x, y), 3.0, p.bg);
     if show {
-        pt.text(pos2(x + 11.0, y), egui::Align2::LEFT_CENTER, format!("{:.0}", *v), egui::FontId::proportional(10.0), p.text);
+        pt.text(pos2(x + 11.0, y), egui::Align2::LEFT_CENTER, format!("{:.0}", *v), egui::FontId::proportional(11.0), p.text);
     }
+    focus_ring(ui, Rect::from_center_size(pos2(x, y), vec2(14.0, 14.0)), &resp, 7.0);
     changed
 }
 
@@ -47,18 +71,39 @@ fn glass(ui: &mut egui::Ui, w: f32, min_h: f32, add: impl FnOnce(&mut egui::Ui))
     });
 }
 
-/// On/off switch.
-fn fx_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+/// On/off switch (32 x 24 hit area). `name` is what a screen reader reads.
+fn fx_switch(ui: &mut egui::Ui, on: &mut bool, name: &str) -> egui::Response {
     let p = pal();
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(32.0, 24.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    let pt = ui.painter();
-    pt.rect_filled(rect, 9.0, if *on { p.accent } else { C::from_gray(58) });
-    let x = if *on { rect.right() - 9.0 } else { rect.left() + 9.0 };
-    pt.circle_filled(pos2(x, rect.center().y), 6.5, if *on { C::WHITE } else { C::from_gray(150) });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, name));
+    let pt = ui.painter().clone();
+    let track = Rect::from_center_size(rect.center(), vec2(32.0, 18.0));
+    pt.rect_filled(track, 9.0, if *on { p.accent } else { p.off });
+    let x = if *on { track.right() - 9.0 } else { track.left() + 9.0 };
+    pt.circle_filled(pos2(x, track.center().y), 6.5, if *on { C::WHITE } else { C::from_gray(225) });
+    focus_ring(ui, track, &resp, 9.0);
+    resp
+}
+
+/// Test (play) button of an effect: a drawn triangle, three dots while the test sounds.
+fn play_button(ui: &mut egui::Ui, enabled: bool, testing: bool) -> egui::Response {
+    let p = pal();
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tr("Écouter le test", "Play the test")));
+    let col = if !enabled { C::from_gray(80) } else if resp.hovered() { C::WHITE } else { p.accent_text };
+    let (pt, c) = (ui.painter().clone(), rect.center());
+    if testing {
+        for dx in [-5.0_f32, 0.0, 5.0] {
+            pt.circle_filled(c + vec2(dx, 0.0), 1.8, col);
+        }
+    } else {
+        pt.add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -6.0), c + vec2(-4.0, 6.0), c + vec2(6.0, 0.0)], col, Stroke::NONE));
+    }
+    focus_ring(ui, rect.shrink(2.0), &resp, 6.0);
     resp
 }
 
@@ -85,10 +130,42 @@ fn role_combo(ui: &mut egui::Ui, id: &str, prio: &mut bool) -> bool {
     ch
 }
 
-/// Shortens a long device name so a select never grows wider than `width` (about 7 px per character at size 14).
-fn clip(text: &str, width: f32) -> String {
-    let max = ((width - 28.0) / 7.0).max(8.0) as usize;
-    if text.chars().count() <= max { text.to_string() } else { format!("{}…", text.chars().take(max - 1).collect::<String>()) }
+/// Shortens `text` with an ellipsis so that it fits `width` (measured with the real font).
+fn clip_to(ui: &egui::Ui, text: &str, width: f32, size: f32) -> String {
+    let fid = egui::FontId::proportional(size);
+    let fits = |t: &str| ui.fonts(|f| f.layout_no_wrap(t.to_string(), fid.clone(), C::WHITE).size().x) <= width;
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if fits(&(chars[..mid].iter().collect::<String>() + "…")) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>() + "…"
+}
+
+fn page_frame() -> egui::Frame {
+    egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 6.0, right: 14.0, top: 4.0, bottom: 4.0 })
+}
+
+/// One line of the settings page: label column, then the control.
+fn setting_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        let (lr, _) = ui.allocate_exact_size(vec2(190.0, 26.0), Sense::hover());
+        ui.painter().text(lr.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), p.dim);
+        add(ui);
+    });
+    ui.add_space(4.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(r, 0.0, p.violet.gamma_multiply(0.25));
+    ui.add_space(4.0);
 }
 
 /// Fixed-width (74 px), left-aligned, clipped text cell so the sliders next to it line up.
@@ -97,9 +174,12 @@ fn name_cell(ui: &mut egui::Ui, text: &str, color: C) {
     ui.painter().with_clip_rect(r).text(r.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.0), color);
 }
 
-fn icon_button(ui: &mut egui::Ui, size: f32, draw: impl FnOnce(&egui::Painter, Rect, C), color: C, hover: C) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    draw(ui.painter(), rect.shrink(size * 0.22), if resp.hovered() { hover } else { color });
+fn icon_button(ui: &mut egui::Ui, size: f32, draw: impl FnOnce(&egui::Painter, Rect, C), color: C, hover: C, name: &str) -> egui::Response {
+    let side = size.max(24.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    draw(ui.painter(), rect.shrink(side * 0.22), if resp.hovered() { hover } else { color });
+    focus_ring(ui, rect, &resp, 6.0);
     resp
 }
 
@@ -109,7 +189,7 @@ fn draw_speaker(pt: &egui::Painter, r: Rect, c: C, muted: bool) {
     pt.rect_filled(Rect::from_min_max(pos2(r.left(), cy - r.height() * 0.18), pos2(r.left() + r.width() * 0.22, cy + r.height() * 0.18)), 0.0, c);
     pt.add(egui::Shape::convex_polygon(vec![pos2(r.left() + r.width() * 0.22, cy - r.height() * 0.18), pos2(r.left() + r.width() * 0.55, cy - r.height() * 0.45), pos2(r.left() + r.width() * 0.55, cy + r.height() * 0.45), pos2(r.left() + r.width() * 0.22, cy + r.height() * 0.18)], c, Stroke::NONE));
     if muted {
-        pt.line_segment([pos2(r.left() - 1.0, r.top()), pos2(r.right() + 1.0, r.bottom())], Stroke::new(2.5_f32, C::from_rgb(235, 40, 40)));
+        pt.line_segment([pos2(r.left() - 1.0, r.top()), pos2(r.right() + 1.0, r.bottom())], Stroke::new(2.5_f32, pal().danger));
     } else {
         for k in [0.35_f32, 0.55] {
             let arc: Vec<_> = (0..=8).map(|i| {
@@ -155,26 +235,26 @@ impl App {
                     if icon_button(ui, 30.0, |pt, r, c| {
                         pt.line_segment([pos2(r.left(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(2.0_f32, c));
                         pt.line_segment([pos2(r.right(), r.top()), pos2(r.left(), r.bottom())], Stroke::new(2.0_f32, c));
-                    }, p.accent, C::WHITE).clicked() {
+                    }, p.accent_text, C::WHITE, tr("Fermer", "Close")).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if icon_button(ui, 30.0, |pt, r, c| {
                         pt.line_segment([pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)], Stroke::new(2.0_f32, c));
-                    }, C::from_gray(200), C::WHITE).clicked() {
+                    }, C::from_gray(200), C::WHITE, tr("Réduire", "Minimize")).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                     ui.add_space(6.0);
                     let muted = self.mute_all;
                     if icon_button(ui, 30.0, |pt, r, c| {
                         draw_speaker(pt, r, c, muted);
-                    }, if muted { p.accent } else { C::from_gray(200) }, C::WHITE).on_hover_text(tr("Couper / rétablir tout le son", "Mute / restore all sound")).clicked() {
+                    }, if muted { p.accent } else { C::from_gray(200) }, C::WHITE, tr("Couper / rétablir tout le son", "Mute / restore all sound")).on_hover_text(tr("Couper / rétablir tout le son", "Mute / restore all sound")).clicked() {
                         tray_mute();
                     }
                     ui.add_space(6.0);
                     let on = self.engine_on;
                     if icon_button(ui, 30.0, |pt, r, c| {
                         draw_power(pt, r, c);
-                    }, if on { p.accent } else { C::from_gray(120) }, C::WHITE).on_hover_text(tr("Activer / désactiver SysSound", "Turn SysSound on / off")).clicked() {
+                    }, if on { p.accent } else { C::from_gray(120) }, C::WHITE, tr("Activer / désactiver SysSound", "Turn SysSound on / off")).on_hover_text(tr("Activer / désactiver SysSound", "Turn SysSound on / off")).clicked() {
                         tray_toggle();
                         self.engine_on = ENGINE_ON.load(std::sync::atomic::Ordering::SeqCst);
                     }
@@ -187,7 +267,7 @@ impl App {
         egui::Frame::none().show(ui, |ui| {
             match self.page {
                 1 => {
-                    let (w, h) = (ui.available_width(), ui.available_height().clamp(300.0, 900.0));
+                    let (w, h) = (ui.available_width(), self.view_h.clamp(300.0, 900.0));
                     glass(ui, w, h, |ui| self.fx_apps(ui));
                 }
                 // SYSSOUND_PAGE=2 (screenshots only): preview of the hover mini window inside the main window
@@ -218,12 +298,19 @@ impl App {
         let gap = 12.0;
         let total = ui.available_width();
         let wl = ((total - gap) * 0.56).floor();
-        let h = ui.available_height().clamp(300.0, 900.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            glass(ui, wl, h, |ui| self.fx_sound(ui));
-            glass(ui, total - gap - wl, h, |ui| self.fx_apps(ui));
-        });
+        let h = self.view_h.clamp(560.0, 900.0);
+        if total < 980.0 {
+            // narrow window: the two cards stack and the page scrolls
+            glass(ui, total, 0.0, |ui| self.fx_sound(ui));
+            ui.add_space(gap);
+            glass(ui, total, 0.0, |ui| self.fx_apps(ui));
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                glass(ui, wl, h, |ui| self.fx_sound(ui));
+                glass(ui, total - gap - wl, h, |ui| self.fx_apps(ui));
+            });
+        }
     }
 
     fn preset_combo(&mut self, ui: &mut egui::Ui, id: &str, width: f32) {
@@ -249,12 +336,14 @@ impl App {
             for (name, pn, pg) in items {
                 let sel = self.panel == pn && (pn != Panel::Dashboard || self.page == pg);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, name));
                 if sel {
-                    ui.painter().rect_filled(r, 8.0, p.accent);
+                    ui.painter().rect_filled(r, 8.0, p.accent_bg);
                 } else if resp.hovered() {
                     ui.painter().rect_filled(r, 8.0, p.panel);
                 }
                 ui.painter().text(pos2(r.left() + 14.0, r.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(14.0), if sel { C::WHITE } else { C::from_gray(190) });
+                focus_ring(ui, r, &resp, 8.0);
                 if resp.clicked() {
                     self.panel = pn;
                     if pn == Panel::Dashboard {
@@ -267,7 +356,8 @@ impl App {
             ui.add_space((ui.available_height() - 66.0 - if newer.is_some() { 48.0 } else { 0.0 }).max(0.0));
             if let Some(v) = newer {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                ui.painter().rect_filled(r, 8.0, if resp.hovered() { p.accent } else { p.accent.gamma_multiply(0.75) });
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr("Mise à jour disponible", "Update available")));
+                ui.painter().rect_filled(r, 8.0, if resp.hovered() { p.accent_bg } else { p.accent_bg.gamma_multiply(0.85) });
                 ui.painter().text(r.center() - vec2(0.0, 7.0), egui::Align2::CENTER_CENTER, tr("Mise à jour disponible", "Update available"), egui::FontId::proportional(12.0), C::WHITE);
                 ui.painter().text(r.center() + vec2(0.0, 8.0), egui::Align2::CENTER_CENTER, format!("{} -> {v}", update::CURRENT), egui::FontId::proportional(11.0), C::WHITE);
                 if resp.on_hover_text(tr("Ouvrir la page de téléchargement", "Open the download page")).clicked() {
@@ -279,10 +369,10 @@ impl App {
             glass(ui, w, 0.0, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, if on { C::from_rgb(46, 204, 113) } else { C::from_gray(110) });
+                    ui.painter().circle_filled(r.center(), 4.0, if on { p.ok } else { p.off });
                     ui.label(T::new(if on { tr("Service actif", "Service on") } else { tr("Service inactif", "Service off") }).size(12.0));
                 });
-                ui.label(T::new(tr("Optimisation audio en temps réel", "Real-time audio optimization")).size(10.0).color(p.dim));
+                ui.label(T::new(tr("Optimisation audio en temps réel", "Real-time audio optimization")).size(11.0).color(p.dim));
             });
         });
     }
@@ -308,16 +398,67 @@ impl App {
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.label(T::new(tr("Rétablir les réglages", "Reset settings")).strong());
-                        if ui.add(egui::Button::new(T::new(tr("Rétablir", "Reset")).color(p.accent))).on_hover_text(tr("Remet les effets, l'équilibre et l'égaliseur du preset à zéro", "Resets effects, balance and the preset's equalizer")).clicked() {
-                            self.fx = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-                            self.eq_q = [crate::engine::Q_DEFAULT; EQ_BANDS];
-                            self.eq_gain = self.presets[self.eq_selected_preset].1;
-                            self.balance = 0.0;
-                            self.mono = false;
-                            self.dirty = false;
+                        let armed = self.reset_armed.is_some_and(|t| t.elapsed().as_secs() < 4);
+                        let mut b = egui::Button::new(T::new(if armed { tr("Confirmer ?", "Confirm?") } else { tr("Rétablir", "Reset") }).color(if armed { C::WHITE } else { p.accent_text }));
+                        if armed {
+                            b = b.fill(p.accent_bg);
+                        }
+                        if ui.add(b).on_hover_text(tr("Remet les effets, l'équilibre, le mono et l'égaliseur du preset à zéro (deux clics pour confirmer)", "Resets effects, balance, mono and the preset's equalizer (two clicks to confirm)")).clicked() {
+                            if armed {
+                                self.fx = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                                self.eq_q = [crate::engine::Q_DEFAULT; EQ_BANDS];
+                                self.eq_gain = self.presets[self.eq_selected_preset].1;
+                                self.balance = 0.0;
+                                self.mono = false;
+                                self.dirty = false;
+                                self.reset_armed = None;
+                                toast(tr("Réglages rétablis", "Settings reset"));
+                            } else {
+                                self.reset_armed = Some(std::time::Instant::now());
+                                ctx.request_repaint_after(std::time::Duration::from_secs(4));
+                            }
                         }
                     });
                 });
+            });
+        });
+    }
+
+    /// Effect sliders (with their test buttons) and the limiter switch, in a column of width `w`.
+    fn fx_effects(&mut self, ui: &mut egui::Ui, w: f32, active: bool, start: &mut Option<usize>) {
+        let p = pal();
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            let rows = [
+                (tr("Clarté", "Clarity"), 2usize),
+                (tr("Ambiance", "Ambience"), 5),
+                (tr("Son surround", "Surround sound"), 1),
+                (tr("Boost dynamique", "Dynamic boost"), 3),
+                (tr("Amplification des basses", "Bass boost"), 0),
+            ];
+            for (label, k) in rows {
+                ui.horizontal(|ui| {
+                    ui.label(T::new(label).size(12.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let testing = self.fx_test.as_ref().is_some_and(|t| t.0 == k);
+                        if play_button(ui, active, testing).on_hover_text(format!("{} {}", tr("Test A/B :", "A/B test:"), crate::engine::test_name(k))).clicked() {
+                            *start = Some(k);
+                        }
+                    });
+                });
+                fx_slider(ui, &p, &mut self.fx[k], 0.0, 10.0, w, None, true, label);
+            }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(T::new(tr("Limiteur", "Limiter")).size(12.0));
+                let mut on = self.fx[4] > 0.0;
+                if fx_switch(ui, &mut on, tr("Limiteur", "Limiter")).changed() {
+                    self.fx[4] = if on { 1.0 } else { 0.0 };
+                }
+                let testing = self.fx_test.as_ref().is_some_and(|t| t.0 == 4);
+                if play_button(ui, active, testing).on_hover_text(format!("{} {}", tr("Test A/B :", "A/B test:"), crate::engine::test_name(4))).clicked() {
+                    *start = Some(4);
+                }
             });
         });
     }
@@ -360,46 +501,19 @@ impl App {
 
         let active = self.active();
         let mut start = None;
-        let eq_h = (ui.available_height() - 52.0).clamp(262.0, 400.0);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(186.0);
-                let rows = [
-                    (tr("Clarté", "Clarity"), 2usize),
-                    (tr("Ambiance", "Ambience"), 5),
-                    (tr("Son surround", "Surround sound"), 1),
-                    (tr("Boost dynamique", "Dynamic boost"), 3),
-                    (tr("Amplification des basses", "Bass boost"), 0),
-                ];
-                for (label, k) in rows {
-                    ui.horizontal(|ui| {
-                        ui.label(T::new(label).size(12.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let testing = self.fx_test.as_ref().is_some_and(|t| t.0 == k);
-                            if ui.add_enabled(active, egui::Button::new(if testing { "…" } else { "▶" }).small().frame(false)).on_hover_text(format!("{} {}", tr("Test A/B :", "A/B test:"), crate::engine::test_name(k))).clicked() {
-                                start = Some(k);
-                            }
-                        });
-                    });
-                    fx_slider(ui, &p, &mut self.fx[k], 0.0, 10.0, 186.0, None, true);
-                    ui.add_space(4.0);
-                }
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(T::new(tr("Limiteur", "Limiter")).size(12.0));
-                    let mut on = self.fx[4] > 0.0;
-                    if fx_switch(ui, &mut on).changed() {
-                        self.fx[4] = if on { 1.0 } else { 0.0 };
-                    }
-                    let testing = self.fx_test.as_ref().is_some_and(|t| t.0 == 4);
-                    if ui.add_enabled(active, egui::Button::new(if testing { "…" } else { "▶" }).small().frame(false)).clicked() {
-                        start = Some(4);
-                    }
-                });
-            });
+        let aw = ui.available_width();
+        if aw < 520.0 {
+            self.fx_effects(ui, aw, active, &mut start);
             ui.add_space(8.0);
-            self.fx_eq(ui, &p, eq_h);
-        });
+            self.fx_eq(ui, &p, 250.0);
+        } else {
+            let eq_h = (self.view_h - 205.0).clamp(262.0, 400.0);
+            ui.horizontal_top(|ui| {
+                self.fx_effects(ui, 186.0, active, &mut start);
+                ui.add_space(8.0);
+                self.fx_eq(ui, &p, eq_h);
+            });
+        }
         if let Some(k) = start {
             match crate::engine::test_stream(k) {
                 Ok(s) => self.fx_test = Some((k, std::time::Instant::now(), s)),
@@ -411,11 +525,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(T::new(tr("Équilibre", "Balance")).size(12.0));
             let sw = (ui.available_width() - 230.0).max(100.0);
-            fx_slider(ui, &p, &mut self.balance, -10.0, 10.0, sw, Some(0.0), false);
+            fx_slider(ui, &p, &mut self.balance, -10.0, 10.0, sw, Some(0.0), false, tr("Équilibre", "Balance"));
             let b = self.balance;
             pill(ui, if b < 0.0 { format!("{} {:.0}", tr("G", "L"), -b) } else if b > 0.0 { format!("{} {:.0}", tr("D", "R"), b) } else { "0".to_string() });
             ui.label(T::new("Mono").size(12.0).color(p.dim));
-            fx_switch(ui, &mut self.mono).on_hover_text(tr("Mélange gauche et droite (utile avec une seule oreille valide)", "Mix left and right (useful with one working ear)"));
+            fx_switch(ui, &mut self.mono, "Mono").on_hover_text(tr("Mélange gauche et droite (utile avec une seule oreille valide)", "Mix left and right (useful with one working ear)"));
         });
     }
 
@@ -429,10 +543,20 @@ impl App {
         let (mid, half) = ((top + bot) / 2.0, (bot - top) / 2.0);
         let freqs = if colw < 44.0 { ["62", "121", "225", "416", "770", "1.4k", "2.7k", "4.9k", "9.1k", "14k"] } else { ["62 Hz", "121 Hz", "225 Hz", "416 Hz", "770 Hz", "1.43 kHz", "2.65 kHz", "4.9 kHz", "9.06 kHz", "13.9 kHz"] };
         let mut pts = vec![];
+        let mut rings: Vec<(Rect, f32)> = vec![];
         for i in 0..n {
             let cx = rect.left() + colw * (i as f32 + 0.5);
             let y0 = mid - self.eq_gain[i] / 12.0 * half;
-            let r = ui.interact(Rect::from_center_size(pos2(cx, y0), vec2(26.0, 26.0)), ui.id().with(("fxpt", i)), Sense::drag());
+            let r = ui.interact(Rect::from_center_size(pos2(cx, y0), vec2(26.0, 26.0)), ui.id().with(("fxpt", i)), Sense::click_and_drag());
+            if r.has_focus() {
+                let d = ui.input_mut(|inp| inp.consume_key(Modifiers::NONE, Key::ArrowUp) as i32 - inp.consume_key(Modifiers::NONE, Key::ArrowDown) as i32);
+                if d != 0 {
+                    self.eq_gain[i] = (self.eq_gain[i] + d as f32).clamp(-12.0, 12.0);
+                    self.dirty = true;
+                }
+                rings.push((Rect::from_center_size(pos2(cx, y0), vec2(22.0, 22.0)), 11.0));
+            }
+            r.widget_info(|| egui::WidgetInfo::slider(true, self.eq_gain[i] as f64, format!("EQ {}", freqs[i])));
             if r.dragged() {
                 if let Some(pp) = r.interact_pointer_pos() {
                     self.eq_gain[i] = ((mid - pp.y) / half * 12.0).clamp(-12.0, 12.0).round();
@@ -463,14 +587,23 @@ impl App {
             pt.circle_filled(*q, 6.5, p.accent);
             pt.circle_filled(*q, 3.0, C::BLACK);
             let g = self.eq_gain[i];
-            pt.text(*q - vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, if g == 0.0 { "0".to_string() } else { format!("{g:+.0}") }, egui::FontId::proportional(10.0), p.text);
-            pt.text(pos2(q.x, bot + 28.0), egui::Align2::CENTER_CENTER, freqs[i], egui::FontId::proportional(10.0), p.text);
+            pt.text(*q - vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, if g == 0.0 { "0".to_string() } else { format!("{g:+.0}") }, egui::FontId::proportional(11.0), p.text);
+            pt.text(pos2(q.x, bot + 28.0), egui::Align2::CENTER_CENTER, freqs[i], egui::FontId::proportional(11.0), p.text);
         }
         // bandwidth knobs
         let (lo, hi) = (0.3f32.ln(), 6.0f32.ln());
         for i in 0..n {
             let c = pos2(rect.left() + colw * (i as f32 + 0.5), rect.bottom() - 34.0);
-            let r = ui.interact(Rect::from_center_size(c, vec2(34.0, 34.0)), ui.id().with(("fxq", i)), Sense::drag());
+            let r = ui.interact(Rect::from_center_size(c, vec2(34.0, 34.0)), ui.id().with(("fxq", i)), Sense::click_and_drag());
+            if r.has_focus() {
+                let d = ui.input_mut(|inp| inp.consume_key(Modifiers::NONE, Key::ArrowUp) as i32 - inp.consume_key(Modifiers::NONE, Key::ArrowDown) as i32);
+                if d != 0 {
+                    self.eq_q[i] = (self.eq_q[i] * if d > 0 { 1.15 } else { 1.0 / 1.15 }).clamp(0.3, 6.0);
+                    self.dirty = true;
+                }
+                rings.push((Rect::from_center_size(c, vec2(32.0, 32.0)), 16.0));
+            }
+            r.widget_info(|| egui::WidgetInfo::slider(true, self.eq_q[i] as f64, format!("Q {}", freqs[i])));
             if r.dragged() {
                 self.eq_q[i] = (self.eq_q[i] * (1.0 - r.drag_delta().y * 0.012)).clamp(0.3, 6.0);
                 self.dirty = true;
@@ -487,6 +620,9 @@ impl App {
             let lit: Vec<_> = (0..=((24.0 * t) as i32).max(1)).map(|k| at(-135.0 + 270.0 * k as f32 / 24.0)).collect();
             pt.add(egui::Shape::line(lit, Stroke::new(3.0_f32, p.accent)));
             pt.circle_filled(at(-135.0 + 270.0 * t), 3.5, p.accent);
+        }
+        for (rc, rad) in rings {
+            ui.painter().rect_stroke(rc, rad, Stroke::new(2.0_f32, C::WHITE));
         }
     }
 
@@ -505,13 +641,13 @@ impl App {
             ui.label(T::new("SysSound").size(18.0).strong().color(C::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let on = self.engine_on;
-                if icon_button(ui, 26.0, |pt, r, c| draw_power(pt, r, c), if on { p.accent } else { C::from_gray(120) }, C::WHITE).on_hover_text(tr("Activer / désactiver SysSound", "Turn SysSound on / off")).clicked() {
+                if icon_button(ui, 26.0, |pt, r, c| draw_power(pt, r, c), if on { p.accent } else { C::from_gray(120) }, C::WHITE, tr("Activer / désactiver SysSound", "Turn SysSound on / off")).on_hover_text(tr("Activer / désactiver SysSound", "Turn SysSound on / off")).clicked() {
                     tray_toggle();
                     // update() stores self.engine_on back into ENGINE_ON at its end: sync first or the toggle is undone
                     self.engine_on = ENGINE_ON.load(std::sync::atomic::Ordering::SeqCst);
                 }
                 let muted = self.mute_all;
-                if icon_button(ui, 26.0, |pt, r, c| draw_speaker(pt, r, c, muted), if muted { p.accent } else { C::from_gray(200) }, C::WHITE).on_hover_text(tr("Couper / rétablir tout le son", "Mute / restore all sound")).clicked() {
+                if icon_button(ui, 26.0, |pt, r, c| draw_speaker(pt, r, c, muted), if muted { p.accent } else { C::from_gray(200) }, C::WHITE, tr("Couper / rétablir tout le son", "Mute / restore all sound")).on_hover_text(tr("Couper / rétablir tout le son", "Mute / restore all sound")).clicked() {
                     tray_mute();
                 }
             });
@@ -548,7 +684,7 @@ impl App {
             ui.horizontal(|ui| {
                 name_cell(ui, tr("Maître", "Master"), p.text);
                 let mut m = self.master_volume * 100.0;
-                if fx_slider(ui, &p, &mut m, 0.0, 100.0, 118.0, None, false) {
+                if fx_slider(ui, &p, &mut m, 0.0, 100.0, 118.0, None, false, tr("Volume maître", "Master volume")) {
                     self.master_volume = m / 100.0;
                     sys::set_master(self.master_volume);
                 }
@@ -559,10 +695,10 @@ impl App {
                 for app in self.apps.iter_mut() {
                     ui.horizontal(|ui| {
                         name_cell(ui, &app.name, if app.muted { p.dim } else { p.text });
-                        *changed |= fx_slider(ui, &p, &mut app.volume, 0.0, if engine_ok && app.on_engine { flyout_max } else { 100.0 }, 118.0, Some(100.0), false);
-                        ui.label(T::new(format!("{:.0}%", app.volume)).size(11.0).color(if app.volume > 100.0 { p.accent } else { p.dim }));
+                        *changed |= fx_slider(ui, &p, &mut app.volume, 0.0, if engine_ok && app.on_engine { flyout_max } else { 100.0 }, 118.0, Some(100.0), false, &app.name);
+                        ui.label(T::new(format!("{:.0}%", app.volume)).size(11.0).color(if app.volume > 100.0 { p.accent_text } else { p.dim }));
                         let muted = app.muted;
-                        if icon_button(ui, 22.0, |pt, r, c| draw_speaker(pt, r, c, muted), if muted { p.accent } else { C::from_gray(200) }, C::WHITE).on_hover_text(tr("Couper / rétablir cette application", "Mute / unmute this app")).clicked() {
+                        if icon_button(ui, 22.0, |pt, r, c| draw_speaker(pt, r, c, muted), if muted { p.accent } else { C::from_gray(200) }, C::WHITE, tr("Couper / rétablir cette application", "Mute / unmute this app")).on_hover_text(tr("Couper / rétablir cette application", "Mute / unmute this app")).clicked() {
                             app.muted = !app.muted;
                             *changed = true;
                         }
@@ -580,7 +716,7 @@ impl App {
             fx_toggle(ui, &mut self.fx[3], tr("Dynamique", "Dynamic"));
             fx_toggle(ui, &mut self.fx[5], tr("Ambiance", "Ambience"));
         });
-        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(T::new(tr("Ouvrir la fenêtre complète", "Open full window")).size(13.0).color(p.accent))).clicked() {
+        if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(T::new(tr("Ouvrir la fenêtre complète", "Open full window")).size(13.0).color(p.accent_text))).clicked() {
             *open_main = true;
         }
         if ui.add_sized([ui.available_width(), 26.0], egui::Button::new(T::new(tr("Relancer SysSound", "Restart SysSound")).size(12.0).color(p.dim))).clicked() {
@@ -591,7 +727,9 @@ impl App {
     /// Output device select (same behaviour as the classic top bar).
     pub(super) fn device_combo(&mut self, ui: &mut egui::Ui, id: &str, width: f32) {
         let sel = self.devices.iter().find(|d| Some(&d.id) == self.pinned.as_ref()).map(|d| d.name.clone()).unwrap_or_else(|| tr("Aucun appareil", "No device").into());
-        egui::ComboBox::from_id_source(id).width(width).selected_text(T::new(clip(&sel, width)).size(14.0)).show_ui(ui, |ui| {
+        let shown = clip_to(ui, &sel, width - 30.0, 14.0);
+        let full = sel.clone();
+        egui::ComboBox::from_id_source(id).width(width).selected_text(T::new(shown).size(14.0)).show_ui(ui, |ui| {
             for d in &self.devices {
                 if ui.selectable_label(Some(&d.id) == self.pinned.as_ref(), &d.name).clicked() {
                     self.pinned = Some(d.id.clone());
@@ -601,6 +739,101 @@ impl App {
                     self.last_refresh = std::time::Instant::now() - std::time::Duration::from_secs(5);
                 }
             }
+        }).response.on_hover_text(full);
+    }
+
+    // ---- Settings and About pages ----
+    pub(super) fn show_settings(&mut self, ctx: &egui::Context) {
+        let p = pal();
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+            let w = ui.available_width().min(760.0);
+            glass(ui, w, 0.0, |ui| {
+                ui.label(T::new(tr("Paramètres", "Settings")).size(18.0).strong());
+                ui.add_space(8.0);
+                let out = self.devices.iter().find(|d| Some(&d.id) == self.pinned.as_ref()).map(|d| d.name.clone()).unwrap_or_else(|| "-".into());
+                setting_row(ui, tr("Sortie audio", "Audio output"), |ui| {
+                    ui.label(T::new(out).size(13.0));
+                });
+                let virt = self.virt.as_ref().map(|d| d.name.clone());
+                setting_row(ui, tr("Périphérique virtuel", "Virtual device"), |ui| match &virt {
+                    Some(n) => {
+                        ui.label(T::new(n).size(13.0));
+                    }
+                    None => {
+                        ui.label(T::new(tr("aucun trouvé", "none found")).size(13.0).color(p.warn));
+                        if ui.button(tr("Obtenir VB-Cable", "Get VB-Cable")).clicked() {
+                            sys::open_url("https://vb-audio.com/Cable/");
+                        }
+                    }
+                });
+                setting_row(ui, tr("Moteur audio", "Audio engine"), |ui| {
+                    fx_switch(ui, &mut self.engine_on, tr("Moteur audio", "Audio engine"));
+                    ui.label(T::new(tr("égaliseur, effets, boost", "equalizer, effects, boost")).size(12.0).color(p.dim));
+                });
+                let status = self.engine.as_ref().map(|e| e.status.lock().unwrap().clone()).unwrap_or_default();
+                setting_row(ui, tr("État", "Status"), |ui| {
+                    ui.label(T::new(status).size(12.0).color(p.dim));
+                });
+                setting_row(ui, tr("Langue", "Language"), |ui| {
+                    let cur = LANG.load(std::sync::atomic::Ordering::Relaxed);
+                    for (i, n) in ["Français", "English"].iter().enumerate() {
+                        if ui.selectable_label(cur == i as u8, *n).clicked() {
+                            LANG.store(i as u8, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+                setting_row(ui, tr("Nouvelle sortie", "New output"), |ui| {
+                    fx_switch(ui, &mut self.auto_switch, tr("Nouvelle sortie", "New output"));
+                    ui.label(T::new(tr("basculer vers un appareil branché", "switch to a newly connected device")).size(12.0).color(p.dim));
+                });
+                setting_row(ui, tr("Verrouiller la sortie", "Lock output"), |ui| {
+                    fx_switch(ui, &mut self.lock_output, tr("Verrouiller la sortie", "Lock output"));
+                    ui.label(T::new(tr("remet la sortie choisie si Windows la change", "puts the chosen output back if Windows changes it")).size(12.0).color(p.dim));
+                });
+                let newer = update::NEW.lock().ok().and_then(|n| n.clone());
+                setting_row(ui, "Version", |ui| {
+                    ui.label(T::new(format!("SysSound {}", update::CURRENT)).size(13.0));
+                    if let Some(v) = &newer {
+                        if ui.button(format!("{} {v}", tr("Télécharger", "Download"))).clicked() {
+                            sys::open_url(update::RELEASES_URL);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    pub(super) fn show_about(&mut self, ctx: &egui::Context) {
+        let p = pal();
+        egui::CentralPanel::default().frame(page_frame()).show(ctx, |ui| {
+            let w = ui.available_width().min(760.0);
+            glass(ui, w, 0.0, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::hover());
+                    for (i, h) in [0.4, 0.7, 1.0, 0.6, 0.85].iter().enumerate() {
+                        let x = r.left() + 2.0 + i as f32 * 5.0;
+                        ui.painter().rect_filled(Rect::from_min_max(pos2(x, r.bottom() - 20.0 * h), pos2(x + 3.0, r.bottom())), 1.0, p.accent);
+                    }
+                    ui.label(T::new("SysSound").size(22.0).strong());
+                    ui.label(T::new(format!("{} {}", tr("version", "version"), update::CURRENT)).size(13.0).color(p.dim));
+                });
+                ui.add_space(8.0);
+                ui.label(T::new(tr("Mélangeur de volume par application, égaliseur, effets et boost au-delà de 100 %.", "Per-app volume mixer, equalizer, effects and boost above 100%.")).size(13.0));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Page du projet", "Project page")).clicked() {
+                        sys::open_url("https://github.com/deherve/SysSound");
+                    }
+                    if ui.button(tr("Versions publiées", "Releases")).clicked() {
+                        sys::open_url("https://github.com/deherve/SysSound/releases");
+                    }
+                    if ui.button("VB-Cable").clicked() {
+                        sys::open_url("https://vb-audio.com/Cable/");
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(T::new(tr("VB-CABLE est un logiciel de VB-Audio, non fourni avec SysSound.", "VB-CABLE is software by VB-Audio, not bundled with SysSound.")).size(11.0).color(p.dim));
+            });
         });
     }
 
@@ -612,7 +845,7 @@ impl App {
         ui.label(T::new(tr("Contrôlez le volume par application", "Control the volume of each app")).size(11.0).color(p.dim));
         ui.add_space(6.0);
         if !self.active() {
-            ui.label(T::new(tr("Boost au-dessus de 100 % indisponible : aucun périphérique virtuel.", "Boost above 100% unavailable: no virtual device.")).size(11.0).color(C::from_rgb(245, 158, 11)));
+            ui.label(T::new(tr("Boost au-dessus de 100 % indisponible : aucun périphérique virtuel.", "Boost above 100% unavailable: no virtual device.")).size(11.0).color(p.warn));
             if ui.small_button(tr("Obtenir VB-Cable (site officiel)", "Get VB-Cable (official site)")).clicked() {
                 sys::open_url("https://vb-audio.com/Cable/");
             }
@@ -625,7 +858,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(T::new(tr("Ducking automatique", "Auto ducking")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    fx_switch(ui, &mut self.duck_on);
+                    fx_switch(ui, &mut self.duck_on, tr("Ducking automatique", "Auto ducking"));
                 });
             });
             ui.label(T::new(tr("Une application « Voix » (Discord, Teams…) qui parle fait baisser les autres, puis elles reviennent.", "A “Voice” app (Discord, Teams…) that talks lowers the others, then they come back.")).size(11.0).color(p.dim));
@@ -633,7 +866,7 @@ impl App {
                 ui.label(T::new(tr("Niveau", "Level")).size(12.0).color(p.dim));
                 let mut lv = self.duck_level * 100.0;
                 let sw = (ui.available_width() - 60.0).max(60.0);
-                if fx_slider(ui, &p, &mut lv, 10.0, 90.0, sw, None, false) {
+                if fx_slider(ui, &p, &mut lv, 10.0, 90.0, sw, None, false, tr("Niveau du ducking", "Ducking level")) {
                     self.duck_level = lv / 100.0;
                 }
                 pill(ui, format!("{:.0}%", self.duck_level * 100.0));
@@ -645,7 +878,7 @@ impl App {
             ui.add_sized([96.0, 20.0], egui::Label::new(T::new(tr("Volume maître", "Master volume")).strong()));
             let mut m = self.master_volume * 100.0;
             let sw = (ui.available_width() - 56.0).max(60.0);
-            if fx_slider(ui, &p, &mut m, 0.0, 100.0, sw, None, false) {
+            if fx_slider(ui, &p, &mut m, 0.0, 100.0, sw, None, false, tr("Volume maître", "Master volume")) {
                 self.master_volume = m / 100.0;
                 sys::set_master(self.master_volume);
             }
@@ -653,7 +886,7 @@ impl App {
         });
         ui.add_space(4.0);
         let boost_ok = self.engine.is_some() && self.virt.is_some() && self.engine_on;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height((self.view_h - 290.0).max(160.0)).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 24.0;
             let sl_w = (ui.available_width() - 24.0 - 78.0 - 40.0 - 36.0 - 70.0 - 5.0 * ui.spacing().item_spacing.x - 14.0).max(50.0);
             if self.apps.is_empty() {
@@ -670,7 +903,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(78.0 + sl_w);
                         ui.add(egui::Label::new(T::new(&name).strong().color(p.dim)).truncate());
-                        ui.label(T::new(tr("détecté, en attente de son", "detected, waiting for sound")).size(10.0).color(p.dim));
+                        ui.label(T::new(tr("détecté, en attente de son", "detected, waiting for sound")).size(11.0).color(p.dim));
                     });
                     if role_combo(ui, &format!("role_{name}"), &mut prio) {
                         prio_set.push((name.clone(), prio));
@@ -678,7 +911,7 @@ impl App {
                 });
                 ui.add_space(4.0);
             }
-            ui.label(T::new(tr("Une application n'apparaît ici qu'une fois qu'elle a émis un son.", "An app only shows up here once it has played a sound.")).size(10.0).color(p.dim));
+            ui.label(T::new(tr("Une application n'apparaît ici qu'une fois qu'elle a émis un son.", "An app only shows up here once it has played a sound.")).size(11.0).color(p.dim));
             ui.add_space(4.0);
             let prio_flags: Vec<bool> = self.apps.iter().map(|a| self.duck_prio.get(&a.name).copied().unwrap_or_else(|| {
                 let n = a.name.to_lowercase();
@@ -687,7 +920,7 @@ impl App {
             for (app, mut prio) in self.apps.iter_mut().zip(prio_flags) {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 12.0, p.accent);
+                    ui.painter().circle_filled(r.center(), 12.0, p.accent_bg);
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, app.name.chars().next().unwrap_or('?').to_uppercase().to_string(), egui::FontId::proportional(12.0), C::WHITE);
                     ui.vertical(|ui| {
                         ui.set_width(78.0);
@@ -697,10 +930,10 @@ impl App {
                         ui.painter().rect_filled(Rect::from_min_size(mr.min, vec2(70.0 * app.peak.clamp(0.0, 1.0), 3.0)), 1.5, p.accent);
                     });
                     let max = if boost_ok && app.on_engine { 150.0 } else { 100.0 };
-                    changed |= fx_slider(ui, &p, &mut app.volume, 0.0, max, sl_w, Some(100.0), false);
-                    ui.add_sized([40.0, 18.0], egui::Label::new(T::new(format!("{:.0}%", app.volume)).size(11.0).color(if app.volume > 100.0 { p.accent } else { p.dim })));
+                    changed |= fx_slider(ui, &p, &mut app.volume, 0.0, max, sl_w, Some(100.0), false, &app.name);
+                    ui.add_sized([40.0, 18.0], egui::Label::new(T::new(format!("{:.0}%", app.volume)).size(11.0).color(if app.volume > 100.0 { p.accent_text } else { p.dim })));
                     let mut on = !app.muted;
-                    if fx_switch(ui, &mut on).on_hover_text(tr("Son activé / muet", "Sound on / muted")).changed() {
+                    if fx_switch(ui, &mut on, &app.name).on_hover_text(tr("Son activé / muet", "Sound on / muted")).changed() {
                         app.muted = !on;
                         changed = true;
                     }

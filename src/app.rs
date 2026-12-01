@@ -178,6 +178,10 @@ pub struct App {
     notice: String,
     /// effect test in progress: (effect index, start, playing stream)
     fx_test: Option<(usize, std::time::Instant, cpal::Stream)>,
+    /// first click on "Rétablir" arms it for 4 s, the second one confirms
+    reset_armed: Option<std::time::Instant>,
+    /// height available to the dashboard (the central panel scrolls when the window is smaller than the content)
+    view_h: f32,
     fly_inside: bool,
     fly_h: f32,
     /// Some(frames drawn so far) while starting hidden in the tray (--tray)
@@ -238,6 +242,8 @@ impl Default for App {
             last_saved: String::new(),
             notice: String::new(),
             fx_test: None,
+            reset_armed: None,
+            view_h: 600.0,
             fly_inside: false,
             fly_h: 200.0,
             start_hidden: None,
@@ -270,6 +276,11 @@ impl Default for App {
         a.prev_engine_on = a.engine_on;
         if let Ok(v) = std::env::var("SYSSOUND_PAGE") {
             a.page = v.parse().unwrap_or(0); // checks / screenshots
+        }
+        match std::env::var("SYSSOUND_PANEL").as_deref() {
+            Ok("settings") => a.panel = Panel::Settings, // screenshots
+            Ok("about") => a.panel = Panel::About,
+            _ => {}
         }
         a.refresh();
         if std::env::var("EFRAME_SCREENSHOT_TO").is_err() {
@@ -933,54 +944,12 @@ impl App {
 
     fn dashboard(&mut self, ctx: &egui::Context) {
         let m = egui::Margin { left: 6.0, right: 14.0, top: 4.0, bottom: 4.0 };
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(layouts::pal().bg).inner_margin(m)).show(ctx, |ui| self.layout_fx(ui));
-    }
-
-    fn show_about(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(layouts::pal().bg).inner_margin(20.0)).show(ctx, |ui| {
-            ui.heading(format!("SysSound {}", update::CURRENT));
-            ui.add_space(8.0);
-            ui.label(tr("Mélangeur de volume par application, égaliseur et effets, boost au-delà de 100 %.", "Per-app volume mixer, equalizer and effects, boost above 100%."));
-            ui.add_space(8.0);
-            if ui.button(tr("Obtenir VB-Cable (site officiel)", "Get VB-Cable (official site)")).clicked() {
-                sys::open_url("https://vb-audio.com/Cable/");
-            }
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(layouts::pal().bg).inner_margin(m)).show(ctx, |ui| {
+            self.view_h = ui.available_height();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.layout_fx(ui));
         });
     }
 
-    fn show_settings(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(layouts::pal().bg).inner_margin(20.0)).show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.heading(tr("Réglages", "Settings"));
-            ui.add_space(8.0);
-            egui::Grid::new("settings").num_columns(2).spacing([40.0, 12.0]).show(ui, |ui| {
-                ui.label(tr("Sortie", "Output")); ui.label(self.devices.iter().find(|d| Some(&d.id) == self.pinned.as_ref()).map(|d| d.name.as_str()).unwrap_or("-")); ui.end_row();
-                ui.label(tr("Périphérique virtuel", "Virtual device")); ui.horizontal(|ui| {
-                    ui.label(self.virt.as_ref().map(|d| d.name.as_str()).unwrap_or(tr("aucun trouvé (installez FxSound ou VB-Cable)", "none found (install FxSound or VB-Cable)")));
-                    if self.virt.is_none() && ui.small_button(tr("Obtenir VB-Cable", "Get VB-Cable")).clicked() {
-                        sys::open_url("https://vb-audio.com/Cable/");
-                    }
-                }); ui.end_row();
-                ui.label(tr("Moteur audio", "Audio engine")); ui.checkbox(&mut self.engine_on, tr("activé (égaliseur, effets, boost)", "enabled (equalizer, effects, boost)")); ui.end_row();
-                ui.label(tr("État", "Status")); ui.label(self.engine.as_ref().map(|e| e.status.lock().unwrap().clone()).unwrap_or_default()); ui.end_row();
-                ui.label(tr("Langue", "Language"));
-                ui.horizontal(|ui| {
-                    let cur = LANG.load(std::sync::atomic::Ordering::Relaxed);
-                    for (i, n) in ["Français", "English"].iter().enumerate() {
-                        if ui.selectable_label(cur == i as u8, *n).clicked() {
-                            LANG.store(i as u8, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                });
-                ui.end_row();
-                ui.label(tr("Nouvelle sortie", "New output"));
-                ui.checkbox(&mut self.auto_switch, tr("basculer automatiquement vers un appareil branché", "switch automatically to a newly connected device"));
-                ui.end_row();
-                ui.label(tr("Sortie", "Output")); ui.checkbox(&mut self.lock_output, tr("Verrouiller la sortie choisie", "Lock the chosen output")); ui.end_row();
-                ui.label("Version"); ui.label(format!("SysSound {}", update::CURRENT)); ui.end_row();
-            });
-        });
-    }
 
 }
 

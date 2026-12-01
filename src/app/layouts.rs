@@ -8,6 +8,15 @@ pub struct Pal {
     pub panel2: C,
     pub accent: C,
     pub violet: C,
+    /// fill behind white text (white on it is 4.56:1)
+    pub accent_bg: C,
+    /// accent used for text on dark surfaces (6:1)
+    pub accent_text: C,
+    pub ok: C,
+    pub warn: C,
+    pub danger: C,
+    /// switch track / dot when off (3.3:1 on the glass)
+    pub off: C,
     pub text: C,
     pub dim: C,
     pub round: f32,
@@ -18,7 +27,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> C {
 }
 
 pub fn pal() -> Pal {
-    Pal { bg: rgb(17, 16, 24), panel: rgb(33, 27, 40), panel2: rgb(11, 10, 16), accent: rgb(243, 41, 128), violet: rgb(168, 73, 137), text: rgb(233, 229, 239), dim: rgb(138, 132, 148), round: 8.0 }
+    Pal { bg: rgb(17, 16, 24), panel: rgb(33, 27, 40), panel2: rgb(11, 10, 16), accent: rgb(243, 41, 128), violet: rgb(168, 73, 137), accent_bg: rgb(225, 28, 112), accent_text: rgb(255, 105, 165), ok: rgb(46, 204, 113), warn: rgb(245, 158, 11), danger: rgb(235, 40, 40), off: rgb(118, 118, 118), text: rgb(233, 229, 239), dim: rgb(138, 132, 148), round: 8.0 }
 }
 
 pub fn apply_style(ctx: &egui::Context) {
@@ -29,11 +38,10 @@ pub fn apply_style(ctx: &egui::Context) {
         v.window_fill = p.bg;
         v.extreme_bg_color = p.panel;
         v.faint_bg_color = p.panel;
-        v.selection.bg_fill = p.accent;
-        let lum = 0.299 * p.accent.r() as f32 + 0.587 * p.accent.g() as f32 + 0.114 * p.accent.b() as f32;
-        let on_accent = if lum > 140.0 { p.bg } else { C::WHITE };
+        v.selection.bg_fill = p.accent_bg;
+        let on_accent = C::WHITE;
         v.selection.stroke = Stroke::new(1.0_f32, on_accent);
-        v.hyperlink_color = p.accent;
+        v.hyperlink_color = p.accent_text;
         v.slider_trailing_fill = true;
         let r = egui::Rounding::same(p.round);
         v.widgets.noninteractive.bg_fill = p.panel;
@@ -46,8 +54,8 @@ pub fn apply_style(ctx: &egui::Context) {
         v.widgets.hovered.weak_bg_fill = p.panel2;
         v.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, p.accent);
         v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
-        v.widgets.active.bg_fill = p.accent;
-        v.widgets.active.weak_bg_fill = p.accent;
+        v.widgets.active.bg_fill = p.accent_bg;
+        v.widgets.active.weak_bg_fill = p.accent_bg;
         v.widgets.active.fg_stroke = Stroke::new(1.5_f32, on_accent);
         for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
             w.rounding = r;

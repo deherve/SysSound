@@ -3,8 +3,8 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
     let mut px = vec![0u8; (size * size * 4) as usize];
     let n = size as f32;
     let r = n * 0.22; // corner radius
-    let bg = (120u8, 18u8, 50u8); // deep red
-    let accent = (226u8, 49u8, 91u8); // the interface's red
+    let bg = (96u8, 16u8, 62u8); // deep pink-violet
+    let accent = (243u8, 41u8, 128u8); // the interface's pink
     let bar_heights = [0.42f32, 0.66, 0.86, 0.58, 0.74, 0.46];
     let bar_w = n * 0.075;
     let gap = n * 0.045;
@@ -154,6 +154,12 @@ pub fn write_ico(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     // Manuel : écrit les icônes normale / muette (64 px et 16 px) dans shots/ pour les regarder.
+    #[test]
+    #[ignore]
+    fn dump_ico() {
+        super::write_ico(std::path::Path::new("installer/SysSound.ico")).unwrap();
+    }
+
     #[test]
     #[ignore]
     fn dump_icons() {

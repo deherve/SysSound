@@ -4,6 +4,18 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.1.2
+
+Audit d'accessibilité et d'adaptation de l'interface.
+
+- Contraste : le texte blanc sur le rose passe de 3,86:1 à 4,56:1 (onglet actif, pastilles d'application, boutons) ; le texte rose sur fond sombre est plus clair (6:1).
+- Clavier : les curseurs, l'égaliseur (points et molettes de largeur) se règlent avec les flèches, un anneau blanc montre le contrôle actif ; les contrôles ont un nom pour les lecteurs d'écran.
+- Fenêtre : minimum abaissé à 900 x 600, la page défile si la fenêtre est plus petite que le contenu, les deux panneaux s'empilent sous 980 px de large.
+- Cibles de clic d'au moins 24 px (curseurs, interrupteurs, boutons de test) ; les boutons de test sont dessinés au lieu d'utiliser un caractère.
+- Les pages Paramètres et À propos reprennent le style en verre ; « Rétablir » demande une seconde confirmation.
+- Les noms de périphériques tronqués ont une info-bulle avec le nom complet ; l'interrupteur éteint est plus lisible ; plus de texte de 10 px.
+- Couleurs d'état (ok, avertissement, danger) ajoutées à la palette ; l'icône de l'application reprend le rose de l'interface.
+
 ## 0.1.1
 
 - Détection des mises à jour : 20 s après le démarrage puis toutes les 6 h, SysSound lit le dernier tag publié sur GitHub (via `curl.exe` de Windows, aucune donnée envoyée). Si une version plus récente existe, une notification apparaît et un bouton « Mise à jour disponible » s'affiche dans la barre latérale ; il ouvre la page de téléchargement (l'installation reste manuelle).

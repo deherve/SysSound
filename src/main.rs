@@ -43,8 +43,8 @@ fn main() {
     let tray_start = !shot && args.iter().any(|a| a == "--tray");
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_inner_size([1180.0, 760.0])
-        .with_min_inner_size([1060.0, 700.0])
+        .with_inner_size(test_size().unwrap_or([1180.0, 760.0]))
+        .with_min_inner_size([900.0, 600.0])
         .with_decorations(!shot)
         .with_icon(eframe::egui::IconData {
             rgba: icon::icon_rgba(64),
@@ -102,4 +102,11 @@ fn spawn_guard() {
         // CREATE_NO_WINDOW | DETACHED_PROCESS
         let _ = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
     }
+}
+
+/// SYSSOUND_SIZE=900x600 opens the window at that size (layout checks with --screenshot).
+fn test_size() -> Option<[f32; 2]> {
+    let v = std::env::var("SYSSOUND_SIZE").ok()?;
+    let (w, h) = v.split_once('x')?;
+    Some([w.parse().ok()?, h.parse().ok()?])
 }
