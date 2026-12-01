@@ -1,0 +1,464 @@
+#![allow(non_snake_case)]
+//! Windows audio access: per-app sessions, output devices, default-device pinning.
+use windows_core::{interface, IUnknown, IUnknown_Vtbl, Interface};
+use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{BOOL, CloseHandle};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+
+pub struct Session {
+    /// every process of the app (Discord, Chrome... run several, each with its own session): one row, all of them controlled together
+    pub pids: Vec<u32>,
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub peak: f32,
+    /// true when the app plays on the default device (the engine's): only then can it be boosted above 100 %
+    pub on_default: bool,
+}
+
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+#[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: IUnknown {
+    fn m0(&self) -> HRESULT;
+    fn m1(&self) -> HRESULT;
+    fn m2(&self) -> HRESULT;
+    fn m3(&self) -> HRESULT;
+    fn m4(&self) -> HRESULT;
+    fn m5(&self) -> HRESULT;
+    fn m6(&self) -> HRESULT;
+    fn m7(&self) -> HRESULT;
+    fn m8(&self) -> HRESULT;
+    fn m9(&self) -> HRESULT;
+    fn SetDefaultEndpoint(&self, id: PCWSTR, role: i32) -> HRESULT;
+}
+
+const CLSID_POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+pub fn init() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+}
+
+fn enumerator() -> Option<IMMDeviceEnumerator> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() }
+}
+
+fn dev_id(d: &IMMDevice) -> Option<String> {
+    unsafe { d.GetId().ok().and_then(|p| p.to_string().ok()) }
+}
+
+pub fn default_id() -> Option<String> {
+    unsafe { dev_id(&enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?) }
+}
+
+fn friendly_name(d: &IMMDevice) -> Option<String> {
+    // PKEY_Device_FriendlyName {a45c254e-df1c-4efd-8020-67d146a850e0}, 14
+    let key = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    unsafe {
+        let store = d.OpenPropertyStore(STGM_READ).ok()?;
+        let pv = store.GetValue(&key).ok()?;
+        Some(pv.to_string())
+    }
+}
+
+pub fn devices() -> Vec<Device> {
+    let Some(e) = enumerator() else { return vec![] };
+    unsafe {
+        let Ok(c) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return vec![] };
+        (0..c.GetCount().unwrap_or(0))
+            .filter_map(|i| c.Item(i).ok())
+            .filter_map(|d| Some(Device { id: dev_id(&d)?, name: friendly_name(&d).unwrap_or_default() }))
+            .collect()
+    }
+}
+
+pub fn set_default(id: &str) -> bool {
+    let w: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&CLSID_POLICY, None, CLSCTX_ALL) else { return false };
+        (0..3).all(|role| p.SetDefaultEndpoint(PCWSTR(w.as_ptr()), role).is_ok())
+    }
+}
+
+fn endpoint_volume() -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let d = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+    }
+}
+
+pub fn master() -> f32 {
+    endpoint_volume().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar().ok() }).unwrap_or(0.0)
+}
+
+/// Mute / unmute the default output device itself (used for "mute all" when the engine is not running).
+pub fn set_endpoint_mute(m: bool) {
+    if let Some(e) = endpoint_volume() {
+        unsafe {
+            let _ = e.SetMute(m, std::ptr::null());
+        }
+    }
+}
+
+pub fn set_master(v: f32) {
+    if let Some(e) = endpoint_volume() {
+        unsafe { let _ = e.SetMasterVolumeLevelScalar(v, std::ptr::null()); }
+    }
+}
+
+fn proc_name(pid: u32) -> String {
+    if pid == 0 {
+        return "Sons système".into();
+    }
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return format!("PID {pid}") };
+        let mut buf = [0u16; 520];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(h);
+        if !ok { return format!("PID {pid}"); }
+        let s = String::from_utf16_lossy(&buf[..n as usize]);
+        let f = s.rsplit('\\').next().unwrap_or(&s);
+        let f = f.strip_suffix(".exe").unwrap_or(f);
+        let mut c = f.chars();
+        c.next().map(|x| x.to_uppercase().chain(c).collect()).unwrap_or_default()
+    }
+}
+
+/// Visits the audio sessions of every active output device (an app can be set to any of them, e.g. Discord).
+/// The flag tells whether the session is on the default device, i.e. the one the engine listens to.
+fn each_session(mut f: impl FnMut(u32, &IAudioSessionControl2, bool)) {
+    unsafe {
+        let Some(e) = enumerator() else { return };
+        let def = default_id();
+        let Ok(devs) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return };
+        for i in 0..devs.GetCount().unwrap_or(0) {
+            let Ok(d) = devs.Item(i) else { continue };
+            let is_def = dev_id(&d) == def;
+            let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(en) = m.GetSessionEnumerator() else { continue };
+            for k in 0..en.GetCount().unwrap_or(0) {
+                if let Ok(c) = en.GetSession(k).and_then(|s| s.cast::<IAudioSessionControl2>()) {
+                    let pid = c.GetProcessId().unwrap_or(0);
+                    f(pid, &c, is_def);
+                }
+            }
+        }
+    }
+}
+
+pub fn sessions() -> Vec<Session> {
+    let mut out: Vec<Session> = vec![];
+    each_session(|pid, c, is_def| unsafe {
+        if c.GetState().map(|s| s == AudioSessionStateExpired).unwrap_or(true) { return; }
+        let Ok(v) = c.cast::<ISimpleAudioVolume>() else { return };
+        let peak = c.cast::<IAudioMeterInformation>().and_then(|m| m.GetPeakValue()).unwrap_or(0.0);
+        let name = proc_name(pid);
+        if let Some(s) = out.iter_mut().find(|s| s.name == name) {
+            if !s.pids.contains(&pid) {
+                s.pids.push(pid);
+            }
+            s.peak = s.peak.max(peak); // several sessions / processes of one app share one row
+            if is_def && !s.on_default {
+                // the default device's session is the one the engine and the volume slider follow
+                s.on_default = true;
+                s.volume = v.GetMasterVolume().unwrap_or(1.0);
+                s.muted = v.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            }
+            return;
+        }
+        out.push(Session {
+            pids: vec![pid],
+            name,
+            volume: v.GetMasterVolume().unwrap_or(1.0),
+            muted: v.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+            peak,
+            on_default: is_def,
+        });
+    });
+    out
+}
+
+/// (pid, peak 0..1) of every playing session, without the slower name lookup: polled at 10 Hz by the ducking detector.
+pub fn session_peaks() -> Vec<(u32, f32)> {
+    let mut out: Vec<(u32, f32)> = vec![];
+    each_session(|pid, c, _| unsafe {
+        let peak = c.cast::<IAudioMeterInformation>().and_then(|m| m.GetPeakValue()).unwrap_or(0.0);
+        match out.iter_mut().find(|s| s.0 == pid) {
+            Some(s) => s.1 = s.1.max(peak),
+            None => out.push((pid, peak)),
+        }
+    });
+    out
+}
+
+/// Names (as shown in the mixer: "Discord") of the known voice/chat apps that are running, whether or not they play sound.
+/// Windows only creates an audio session when an app actually plays something, so an idle Discord has none.
+pub fn running_voice_apps() -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut out: Vec<String> = vec![];
+    unsafe {
+        let Ok(h) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(h, &mut e).is_ok();
+        while ok {
+            let n = String::from_utf16_lossy(&e.szExeFile).trim_end_matches(' ').to_string();
+            let base = n.strip_suffix(".exe").unwrap_or(&n).to_string();
+            let l = base.to_lowercase();
+            if ["discord", "teams", "ms-teams", "zoom", "skype", "slack", "webex", "telegram", "whatsapp"].iter().any(|k| l == *k) {
+                let mut c = base.chars();
+                let name: String = c.next().map(|x| x.to_uppercase().chain(c).collect()).unwrap_or_default();
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            ok = Process32NextW(h, &mut e).is_ok();
+        }
+        let _ = CloseHandle(h);
+    }
+    out
+}
+
+pub fn set_app(pids: &[u32], volume: f32, muted: bool) {
+    each_session(|p, c, _| unsafe {
+        if pids.contains(&p) {
+            if let Ok(v) = c.cast::<ISimpleAudioVolume>() {
+                let _ = v.SetMasterVolume(volume, std::ptr::null());
+                let _ = v.SetMute(BOOL::from(muted), std::ptr::null());
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn app_volume_roundtrip() {
+        super::init();
+        let s = super::sessions();
+        let Some(f) = s.first() else { return };
+        let (pids, old, m) = (f.pids.clone(), f.volume, f.muted);
+        super::set_app(&pids, 0.5, m);
+        let now = super::sessions().into_iter().find(|x| x.pids == pids).unwrap().volume;
+        super::set_app(&pids, old, m);
+        assert!((now - 0.5).abs() < 0.01, "got {now}");
+    }
+}
+
+/// Virtual output devices we can route through (FxSound's, VB-Cable, Voicemeeter...).
+pub fn is_virtual(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["fxsound", "cable input", "voicemeeter input", "virtual"].iter().any(|k| n.contains(k))
+}
+#[cfg(test)]
+#[test]
+fn list_devices() {
+    init();
+    let def = default_id(); for d in devices() { println!("DEV {} virt={} default={}", d.name, is_virtual(&d.name), Some(&d.id) == def.as_ref()); }
+}
+
+static SAVED_POS: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+fn main_window() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let t: Vec<u16> = "SysSound".encode_utf16().chain(Some(0)).collect();
+    unsafe { FindWindowW(PCWSTR::null(), PCWSTR(t.as_ptr())).ok() }
+}
+
+// Extended styles that make the window invisible to the user without really hiding it.
+// A truly hidden window gets no redraws, so the tray hover panel and tray menu would freeze.
+fn ghost_style() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    (WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize
+}
+
+/// "Hide" the main window: fully transparent, click-through, off-screen, no taskbar button.
+pub fn hide_window() {
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(h) = main_window() else { return };
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_ok() && r.left > -30000 {
+            *SAVED_POS.lock().unwrap() = Some((r.left, r.top));
+        }
+        // Hide/show around the style change: the taskbar only drops the button when the window is re-shown as a tool window.
+        let _ = ShowWindow(h, SW_HIDE);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | ghost_style());
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        let _ = SetWindowPos(h, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+    }
+}
+
+/// True while the main window is in its "hidden in the tray" state (see `hide_window`).
+pub fn is_ghost() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(h) = main_window() else { return false };
+    unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) & ghost_style() == ghost_style() }
+}
+
+/// Give unused memory back to Windows (working set trim); used while the window is hidden.
+pub fn trim_memory() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+/// Bring the main window back (works even while it is hidden or minimised).
+pub fn show_window() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(h) = main_window() else { return };
+    unsafe {
+        let _ = ShowWindow(h, SW_HIDE);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !ghost_style());
+        let (x, y) = SAVED_POS.lock().unwrap().take().unwrap_or((100, 100));
+        let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = ShowWindow(h, SW_RESTORE);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+// Manuel : remet « Haut-parleurs (Realtek) » par défaut si SysSound a été tué sans passer par Quitter.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn restore_realtek() {
+    init();
+    let d = devices().into_iter().find(|d| d.name.contains("Realtek")).expect("Realtek introuvable");
+    assert!(set_default(&d.id));
+}
+
+/// Give the main window its taskbar / Alt+Tab icon (the exe has no icon resource). rgba = size x size.
+pub fn set_window_icon(rgba: &[u8], size: i32) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(h) = main_window() else { return false };
+    let mut bgra = rgba.to_vec();
+    bgra.chunks_mut(4).for_each(|p| p.swap(0, 2));
+    let and = vec![0u8; (size * size / 8) as usize];
+    unsafe {
+        let Ok(ic) = CreateIcon(None, size, size, 1, 32, and.as_ptr(), bgra.as_ptr()) else { return false };
+        SendMessageW(h, WM_SETICON, WPARAM(1), LPARAM(ic.0 as isize)); // ICON_BIG
+        SendMessageW(h, WM_SETICON, WPARAM(0), LPARAM(ic.0 as isize)); // ICON_SMALL
+    }
+    true
+}
+
+/// True for the first SysSound process; false if another one already runs (named mutex, kept for the process lifetime).
+pub fn single_instance() -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    let name: Vec<u16> = r"Local\SysSound.SingleInstance".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let h = CreateMutexW(None, true, PCWSTR(name.as_ptr()));
+        let dup = GetLastError() == ERROR_ALREADY_EXISTS;
+        std::mem::forget(h); // never released: the OS frees it when the process dies
+        !dup
+    }
+}
+
+fn guard_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("SysSound").join("guard.txt"))
+}
+
+/// Written by the app on every refresh: what the guard process must restore if the app dies while the engine is on.
+pub fn write_guard(active: bool, virt: &str, restore: &str, muted: bool) {
+    if let Some(p) = guard_path() {
+        let _ = std::fs::write(p, format!("{}\n{virt}\n{restore}\n{}\n", active as u8, muted as u8));
+    }
+}
+
+/// Guard process (`syssound --guard <pid>`): waits for the app to die, then, if the virtual device is still the
+/// default, puts the real output back. Prevents the permanent silence after a crash or a kill.
+/// Blocks until process `pid` has exited (max 10 s).
+pub fn wait_exit(pid: u32) {
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, 10_000);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+pub fn run_guard(pid: u32) {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return };
+        WaitForSingleObject(h, INFINITE);
+        let _ = CloseHandle(h);
+    }
+    init();
+    let txt = guard_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let l: Vec<&str> = txt.lines().collect();
+    if let [active, virt, restore, ..] = l[..] {
+        if active == "1" && default_id().as_deref() == Some(virt) {
+            set_default(restore);
+        }
+    }
+    if l.get(3) == Some(&"1") {
+        set_endpoint_mute(false); // the app died while it had muted the output device: don't leave the PC silent
+    }
+}
+
+/// Bottom-right corner of the work area (screen minus taskbar), physical pixels.
+pub fn work_area() -> (i32, i32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut r = RECT::default();
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    if r.right <= 0 || r.bottom <= 0 { (1920, 1040) } else { (r.right, r.bottom) }
+}
+
+/// Open a web page in the default browser (fixed https URLs only).
+pub fn open_url(url: &str) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).creation_flags(0x0800_0000).spawn();
+}
+
+// Manuel : liste les sessions audio de CHAQUE sortie active (où est Discord ?). `cargo test all_sessions -- --ignored --nocapture`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn all_sessions() {
+    init();
+    unsafe {
+        let e = enumerator().unwrap();
+        let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).unwrap();
+        let (dm, dc) = (default_id(), e.GetDefaultAudioEndpoint(eRender, eCommunications).ok().and_then(|d| dev_id(&d)));
+        for i in 0..c.GetCount().unwrap_or(0) {
+            let d = c.Item(i).unwrap();
+            let id = dev_id(&d).unwrap_or_default();
+            println!("== {} [multimedia={} communications={}]", friendly_name(&d).unwrap_or_default(), Some(&id) == dm.as_ref(), Some(&id) == dc.as_ref());
+            let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+            let Ok(en) = m.GetSessionEnumerator() else { continue };
+            for k in 0..en.GetCount().unwrap_or(0) {
+                if let Ok(s) = en.GetSession(k).and_then(|s| s.cast::<IAudioSessionControl2>()) {
+                    let pid = s.GetProcessId().unwrap_or(0);
+                    println!("   pid {pid} {} state={:?}", proc_name(pid), s.GetState().map(|x| x.0));
+                }
+            }
+        }
+    }
+}
+
+// Manuel : sessions telles que SysSound les voit (toutes sorties confondues). `cargo test seen_sessions -- --ignored --nocapture`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn seen_sessions() {
+    init();
+    for s in sessions() {
+        println!("SEEN {} pids={:?} vol={:.2} muted={} peak={:.2} on_default={}", s.name, s.pids, s.volume, s.muted, s.peak, s.on_default);
+    }
+}
