@@ -62,7 +62,7 @@ L'installateur est décrit dans `installer/SysSound.iss` (Inno Setup 6).
 
 ## État du projet
 
-Version 0.1.x (dernière : 0.1.4), usage personnel en cours de test. Mesuré sur un PC : environ 27 Mo de RAM (working set) et 35 ms de latence ajoutée. Pas encore validés en conditions réelles : le ducking pendant un vrai appel vocal, le comportement avec plusieurs fréquences d'échantillonnage.
+Version 0.1.x (dernière : 0.1.5), usage personnel en cours de test. Mesuré sur un PC : environ 27 Mo de RAM (working set) et 35 ms de latence ajoutée. Pas encore validés en conditions réelles : le ducking pendant un vrai appel vocal, le comportement avec plusieurs fréquences d'échantillonnage.
 
 Mises à jour : SysSound vérifie tout seul s'il existe une version plus récente sur GitHub et vous le signale (installation manuelle depuis les [Releases](https://github.com/deherve/SysSound/releases)). Numérotation : 0.1.1, 0.1.2 … 0.1.9, puis 0.2.0, et ainsi de suite. Historique : [CHANGELOG.md](CHANGELOG.md).
 

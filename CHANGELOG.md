@@ -4,6 +4,10 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.1.5
+
+- La mini-fenêtre au survol de l'icône s'ajuste à son contenu : elle rétrécit quand il y a moins d'applications et ne laisse plus de vide en bas.
+
 ## 0.1.4
 
 Nettoyage et optimisation après audit.

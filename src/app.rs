@@ -98,6 +98,11 @@ fn remember(name: &str) -> bool {
     !name.starts_with("PID ") && !name.to_lowercase().starts_with("syssound")
 }
 
+/// Height really used by `add`. A CentralPanel's own `min_rect` fills the whole window, so measuring it never lets the window shrink.
+fn content_height(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    ui.vertical(add).response.rect.height()
+}
+
 /// One smoothing step of the ducking gain: fast attack (3/s), slow release (0.8/s), snaps back to exactly 1.0.
 fn duck_step(old: f32, target: f32, dt: f32) -> f32 {
     let g = if target < old { (old - dt * 3.0).max(target) } else { (old + dt * 0.8).min(target) };
@@ -522,8 +527,7 @@ impl App {
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("flyout"), builder, |fc, _| {
             let border = egui::Stroke::new(1.0_f32, layouts::pal().accent.gamma_multiply(0.55));
             egui::CentralPanel::default().frame(egui::Frame::default().fill(bgc).stroke(border).inner_margin(12.0)).show(fc, |ui| {
-                self.flyout_ui(ui, &mut changed, &mut open_main);
-                content_h = ui.min_rect().height() + 26.0;
+                content_h = content_height(ui, |ui| self.flyout_ui(ui, &mut changed, &mut open_main)) + 26.0;
             });
             inside = fc.input(|i| i.pointer.has_pointer());
         });
@@ -984,7 +988,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{duck_step, engine_gain, parse_floats, remember, session_level};
+    use super::{content_height, duck_step, engine_gain, parse_floats, remember, session_level};
 
     #[test]
     fn boost_is_split_between_the_engine_and_the_session() {
@@ -1007,6 +1011,21 @@ mod tests {
         assert_eq!(parse_floats::<2>("1,abc", 0.0, 10.0), None);
         assert_eq!(parse_floats::<2>("1,NaN", 0.0, 10.0), None);
         assert_eq!(parse_floats::<2>("", 0.0, 10.0), None);
+    }
+
+    #[test]
+    fn mini_window_height_follows_its_content_not_the_window() {
+        let ctx = eframe::egui::Context::default();
+        let input = eframe::egui::RawInput { screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(330.0, 700.0))), ..Default::default() };
+        let mut h = 0.0;
+        let _ = ctx.run(input, |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                h = content_height(ui, |ui| {
+                    ui.allocate_space(eframe::egui::vec2(100.0, 120.0));
+                });
+            });
+        });
+        assert!((h - 120.0).abs() < 1.0, "{h}");
     }
 
     #[test]

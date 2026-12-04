@@ -1,5 +1,5 @@
 ; Installateur SysSound (Inno Setup 6). Compiler : ISCC.exe installer\SysSound.iss  (après cargo build --release)
-#define AppVer "0.1.4"
+#define AppVer "0.1.5"
 
 [Setup]
 AppName=SysSound
