@@ -19,7 +19,7 @@ pub static SPEC_ON: AtomicBool = AtomicBool::new(false);
 pub const BANDS: usize = 10;
 const FREQS: [f32; BANDS] = [62.5, 121.5, 225.0, 416.5, 770.5, 1425.0, 2645.0, 4895.0, 9060.0, 13885.0];
 
-/// Effect levels are 0..10 (0 = off), like FxSound's sliders. `q` is the per-band bandwidth knob.
+/// Effect levels are 0..10 (0 = off). `q` is the per-band bandwidth knob.
 #[derive(Clone, PartialEq)]
 pub struct Params {
     pub gains: [f32; BANDS],
@@ -514,7 +514,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_build() {
-        let (i, o) = ("FxSound Speakers (FxSound Audio Enhancer)", "Haut-parleurs (Realtek(R) Audio)");
+        let (i, o) = ("CABLE Input (VB-Audio Virtual Cable)", "Haut-parleurs (Realtek(R) Audio)");
         for n in [i, o] {
             let c = find(n).unwrap().default_output_config().unwrap();
             println!("{n}: {:?} {}Hz {}ch", c.sample_format(), c.sample_rate().0, c.channels());

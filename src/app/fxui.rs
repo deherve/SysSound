@@ -1,4 +1,4 @@
-//! "FxSound-like" theme: custom title bar, two selects, spectrum, effect sliders, EQ curve with bandwidth knobs,
+//! Main interface: custom title bar, two selects, spectrum, effect sliders, EQ curve with bandwidth knobs,
 //! and an Applications tab (per-app volume).
 use super::layouts::{fx_toggle, pal, Pal};
 use super::*;

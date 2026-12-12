@@ -269,10 +269,10 @@ mod tests {
     }
 }
 
-/// Virtual output devices we can route through (FxSound's, VB-Cable, Voicemeeter...).
+/// Virtual output devices we can route through (VB-Cable, Voicemeeter...).
 pub fn is_virtual(name: &str) -> bool {
     let n = name.to_lowercase();
-    ["fxsound", "cable input", "voicemeeter input", "virtual"].iter().any(|k| n.contains(k))
+    ["cable input", "voicemeeter input", "virtual"].iter().any(|k| n.contains(k))
 }
 #[cfg(test)]
 #[test]

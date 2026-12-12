@@ -1,7 +1,7 @@
 use crate::app::EQ_BANDS;
 
-// Flat .. Soft: ESTIMATED gains (dB) from FxSound-style names. Last 12 (70's .. Trap): real curves read from FxSound's
-// Factsoft/*.fac files, resampled (log-frequency interpolation) onto our 10 bands (centres = FxSound's default ones).
+// Gains (dB) on our 10 bands. Flat .. Soft: estimated. Last 12 (70's .. Trap): resampled from measured curves
+// (log-frequency interpolation).
 pub const BUILTIN: [(&str, [f32; EQ_BANDS]); 26] = [
     ("Flat", [0.0; 10]),
     ("Bass Boost", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),

@@ -1,4 +1,4 @@
-//! Palette and egui style of the FxSound-style interface (the only one), plus two small helpers.
+//! Palette and egui style of the interface, plus two small helpers.
 use super::*;
 use egui::{Color32 as C, Stroke};
 
