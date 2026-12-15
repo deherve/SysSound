@@ -45,8 +45,9 @@ struct Fly {
     hidden: bool, // after a click on the icon, stay closed until the mouse leaves it
     pos: (f32, f32), // top-centre of the tray icon, physical pixels
     left_at: Option<std::time::Instant>,
+    seen: Option<std::time::Instant>, // last hover event on the icon: a lost Leave event must not leave the panel open
 }
-static FLY: std::sync::Mutex<Fly> = std::sync::Mutex::new(Fly { open: false, hidden: false, pos: (0.0, 0.0), left_at: None });
+static FLY: std::sync::Mutex<Fly> = std::sync::Mutex::new(Fly { open: false, hidden: false, pos: (0.0, 0.0), left_at: None, seen: None });
 
 // Short on-screen notice near the tray (drawn by `App::show_toast`).
 static TOAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
@@ -477,6 +478,7 @@ impl App {
                             f.open = true;
                             f.pos = (rect.position.x as f32 + rect.size.width as f32 / 2.0, rect.position.y as f32);
                             f.left_at = None;
+                            f.seen = Some(std::time::Instant::now());
                             c2.request_repaint();
                         }
                     }
@@ -497,14 +499,14 @@ impl App {
 
     /// Small always-on-top window above the tray icon: master + per-app volume, effect toggles, open button.
     fn flyout(&mut self, ctx: &egui::Context) {
-        let (open, pos, left_at) = match FLY.lock() {
-            Ok(f) => (f.open, f.pos, f.left_at),
+        let (open, pos, left_at, seen) = match FLY.lock() {
+            Ok(f) => (f.open, f.pos, f.left_at, f.seen),
             Err(_) => return,
         };
         if !open {
             return;
         }
-        if !self.fly_inside && left_at.is_some_and(|t| t.elapsed().as_millis() > 900) {
+        if !self.fly_inside && (left_at.is_some_and(|t| t.elapsed().as_millis() > 900) || seen.is_some_and(|t| t.elapsed().as_secs() >= 4)) {
             if let Ok(mut f) = FLY.lock() {
                 f.open = false;
             }
