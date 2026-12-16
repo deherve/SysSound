@@ -4,6 +4,11 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.1.8
+
+- Mini-fenêtre au survol de l'icône avec les barres des tâches de remplacement (WinRust…), qui ne signalent pas le survol : SysSound le détecte lui-même. Sans effet sur la barre des tâches de Windows.
+- La mini-fenêtre s'ouvre sous l'icône quand la barre est en haut de l'écran.
+
 ## 0.1.7
 
 - La mini-fenêtre au survol de l'icône se ferme toujours : si l'événement « souris partie » est perdu (souris pilotée par un outil, déplacement très rapide), elle se ferme après 4 s sans mouvement au lieu de rester au premier plan et de bloquer les clics des autres applications.

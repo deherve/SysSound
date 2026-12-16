@@ -47,6 +47,25 @@ struct Fly {
     left_at: Option<std::time::Instant>,
     seen: Option<std::time::Instant>, // last hover event on the icon: a lost Leave event must not leave the panel open
 }
+/// Pointer on the tray icon: open the flyout (unless a click has just dismissed it).
+fn hover_on(rect: &tray_icon::Rect) {
+    if let Ok(mut f) = FLY.lock() {
+        if !f.hidden {
+            f.open = true;
+            f.pos = (rect.position.x as f32 + rect.size.width as f32 / 2.0, rect.position.y as f32);
+            f.left_at = None;
+            f.seen = Some(std::time::Instant::now());
+        }
+    }
+}
+
+fn hover_off() {
+    if let Ok(mut f) = FLY.lock() {
+        f.hidden = false;
+        f.left_at = Some(std::time::Instant::now());
+    }
+}
+
 static FLY: std::sync::Mutex<Fly> = std::sync::Mutex::new(Fly { open: false, hidden: false, pos: (0.0, 0.0), left_at: None, seen: None });
 
 // Short on-screen notice near the tray (drawn by `App::show_toast`).
@@ -211,6 +230,7 @@ pub struct App {
     /// height available to the dashboard (the central panel scrolls when the window is smaller than the content)
     view_h: f32,
     fly_inside: bool,
+    polled_hover: bool,
     fly_h: f32,
     /// Some(frames drawn so far) while starting hidden in the tray (--tray)
     pub start_hidden: Option<u8>,
@@ -272,6 +292,7 @@ impl Default for App {
             reset_armed: None,
             view_h: 600.0,
             fly_inside: false,
+            polled_hover: false,
             fly_h: 200.0,
             start_hidden: None,
             icon_set: false,
@@ -337,6 +358,7 @@ impl eframe::App for App {
             self.icon_set = sys::set_window_icon(&crate::icon::icon_rgba(64), 64);
         }
         self.tray_events(ctx);
+        self.poll_hover();
         // Explorer may not be ready at logon, so the tray icon can fail at first: retry until it exists.
         if self.tray.is_none() && std::env::var("EFRAME_SCREENSHOT_TO").is_err() && self.last_tray_try.elapsed().as_secs() >= 3 {
             self.last_tray_try = std::time::Instant::now();
@@ -473,22 +495,12 @@ impl App {
                     c2.request_repaint();
                 }
                 TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. } => {
-                    if let Ok(mut f) = FLY.lock() {
-                        if !f.hidden {
-                            f.open = true;
-                            f.pos = (rect.position.x as f32 + rect.size.width as f32 / 2.0, rect.position.y as f32);
-                            f.left_at = None;
-                            f.seen = Some(std::time::Instant::now());
-                            c2.request_repaint();
-                        }
-                    }
+                    hover_on(&rect);
+                    c2.request_repaint();
                 }
                 TrayIconEvent::Leave { .. } => {
-                    if let Ok(mut f) = FLY.lock() {
-                        f.hidden = false;
-                        f.left_at = Some(std::time::Instant::now());
-                        c2.request_repaint();
-                    }
+                    hover_off();
+                    c2.request_repaint();
                 }
                 _ => {}
             }
@@ -515,7 +527,9 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let ppp = ctx.pixels_per_point();
         let (w, h) = (330.0, self.fly_h);
-        let at = egui::pos2((pos.0 / ppp - w / 2.0).max(0.0), (pos.1 / ppp - h - 8.0).max(0.0));
+        // Above the icon; below it when the bar is at the top of the screen.
+        let above = pos.1 / ppp - h - 8.0;
+        let at = egui::pos2((pos.0 / ppp - w / 2.0).max(0.0), if above >= 0.0 { above } else { pos.1 / ppp + 40.0 });
         let builder = egui::ViewportBuilder::default()
             .with_title("SysSound mini")
             .with_inner_size([w, h])
@@ -559,6 +573,23 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+    }
+
+    /// Replacement taskbars send no hover events: compare the pointer with the icon rectangle. Does nothing with Explorer.
+    fn poll_hover(&mut self) {
+        let Some((tray, _, _)) = &self.tray else { return };
+        let over = sys::replacement_taskbar_cursor().and_then(|(x, y)| {
+            tray.rect().filter(|r| {
+                let (dx, dy) = (x as f64 - r.position.x, y as f64 - r.position.y);
+                dx >= 0.0 && dy >= 0.0 && dx < r.size.width as f64 && dy < r.size.height as f64
+            })
+        });
+        match &over {
+            Some(r) => hover_on(r),
+            None if self.polled_hover => hover_off(),
+            None => {}
+        }
+        self.polled_hover = over.is_some();
     }
 
     fn tray_events(&mut self, ctx: &egui::Context) {

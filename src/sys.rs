@@ -424,6 +424,25 @@ pub fn run_guard(pid: u32) {
     }
 }
 
+/// Pointer position (physical pixels), only when the taskbar is not Explorer's. Replacement taskbars (WinRust...) forward
+/// clicks on tray icons but not mouse moves, so hovering has to be detected by polling.
+pub fn replacement_taskbar_cursor() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetCursorPos, GetWindowThreadProcessId};
+    let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(Some(0)).collect();
+    let mut pid = 0u32;
+    let mut p = POINT::default();
+    unsafe {
+        let bar = FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()).ok()?;
+        GetWindowThreadProcessId(bar, Some(&mut pid));
+        if pid == 0 || proc_name(pid) == "Explorer" {
+            return None;
+        }
+        GetCursorPos(&mut p).ok()?;
+    }
+    Some((p.x, p.y))
+}
+
 /// Bottom-right corner of the work area (screen minus taskbar), physical pixels.
 pub fn work_area() -> (i32, i32) {
     use windows::Win32::Foundation::RECT;
