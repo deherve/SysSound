@@ -4,6 +4,14 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.1.9
+
+- L'icône est maintenant dans le fichier de l'application : les barres des tâches et docks de remplacement (PearUI…) l'affichent au lieu d'une icône vide.
+- Nouveau réglage « Bureau de remplacement » (désactivé par défaut) : un élément « 🔊 64% » apparaît dans la barre du haut de PearUI (si « Show status items from other programs » est activé dans PearUI) ; un clic ouvre l'aperçu rapide à côté du pointeur. Il utilise un lien `syssound://flyout`, enregistré pour l'utilisateur seulement quand le réglage est actif.
+
+- Le premier affichage démarre environ 25 ms plus vite (le balayage des applications attend la première image).
+- PearUI : si l'icône reste générique dans le Dock, vider `%LOCALAPPDATA%\PearUI\icons2` et relancer PearUI (cache d'icônes de PearUI).
+
 ## 0.1.8
 
 - Mini-fenêtre au survol de l'icône avec les barres des tâches de remplacement (WinRust…), qui ne signalent pas le survol : SysSound le détecte lui-même. Sans effet sur la barre des tâches de Windows.

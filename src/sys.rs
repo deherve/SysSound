@@ -257,6 +257,32 @@ pub fn set_app(pids: &[u32], volume: f32, muted: bool) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn pear_item_is_valid_json_and_only_written_when_pearui_exists() {
+        let root = std::env::current_exe().unwrap().parent().unwrap().join("syssound-pear-test"); // temp may be closed to a process started from a restricted folder
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("LOCALAPPDATA", &root);
+        super::write_pear_item("x");
+        assert!(!root.join("PearUI").exists(), "no PearUI folder: nothing written");
+        std::fs::create_dir_all(root.join("PearUI")).unwrap();
+        super::write_pear_item("\u{1F50A} 64%");
+        let f = root.join("PearUI").join("widgets").join("syssound.json");
+        let s = std::fs::read_to_string(&f).unwrap();
+        assert!(s.contains("\"text\":\"\u{1F50A} 64%\"") && s.contains("syssound://flyout"));
+        super::remove_pear_item();
+        assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flyout_signal_is_taken_once() {
+        assert!(!super::take_flyout_request());
+        super::signal_flyout();
+        assert!(super::take_flyout_request());
+        assert!(!super::take_flyout_request());
+    }
+
+    #[test]
     fn app_volume_roundtrip() {
         super::init();
         let s = super::sessions();
@@ -294,6 +320,73 @@ fn main_window() -> Option<windows::Win32::Foundation::HWND> {
 fn ghost_style() -> isize {
     use windows::Win32::UI::WindowsAndMessaging::*;
     (WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize
+}
+
+// --- replacement desktops (PearUI...), all behind the "Replacement desktop" setting ---
+
+/// `syssound://flyout` (clicked on the bar's status item) starts a second process: it only tells the first one, through this event.
+fn flyout_event() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::Foundation::HANDLE;
+    static H: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let v = *H.get_or_init(|| {
+        let name: Vec<u16> = r"Local\SysSound.Flyout".encode_utf16().chain(Some(0)).collect();
+        unsafe { windows::Win32::System::Threading::CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }.map(|h| h.0 as isize).unwrap_or(0)
+    });
+    (v != 0).then(|| HANDLE(v as *mut std::ffi::c_void))
+}
+
+pub fn signal_flyout() {
+    if let Some(h) = flyout_event() {
+        unsafe { let _ = windows::Win32::System::Threading::SetEvent(h); }
+    }
+}
+
+/// True once per `signal_flyout` (also creates the event, so a signal sent before the first poll is kept).
+pub fn take_flyout_request() -> bool {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    flyout_event().is_some_and(|h| unsafe { windows::Win32::System::Threading::WaitForSingleObject(h, 0) } == WAIT_OBJECT_0)
+}
+
+pub fn cursor() -> (i32, i32) {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut p = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut p); }
+    (p.x, p.y)
+}
+
+/// Per-user `syssound://` links open this exe (PearUI only accepts links as the click action of a status item).
+pub fn register_url_scheme() {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let cmd = format!("\"{}\" \"%1\"", exe.display());
+    for args in [
+        vec![r"HKCU\Software\Classes\syssound", "/ve", "/d", "URL:SysSound", "/f"],
+        vec![r"HKCU\Software\Classes\syssound", "/v", "URL Protocol", "/d", "", "/f"],
+        vec![r"HKCU\Software\Classes\syssound\shell\open\command", "/ve", "/d", cmd.as_str(), "/f"],
+    ] {
+        let _ = std::process::Command::new("reg").arg("add").args(args).creation_flags(0x0800_0000).status();
+    }
+}
+
+/// PearUI status item file (`%LOCALAPPDATA%\PearUI\widgets`), written only when PearUI is installed.
+fn pear_item_path() -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("PearUI");
+    dir.is_dir().then(|| dir.join("widgets").join("syssound.json"))
+}
+
+pub fn write_pear_item(text: &str) {
+    let Some(p) = pear_item_path() else { return };
+    let json = format!("{{\"id\":\"syssound\",\"text\":\"{text}\",\"tooltip\":\"SysSound\",\"status\":\"ok\",\"onClickCommand\":\"syssound://flyout\"}}");
+    let tmp = p.with_extension("tmp");
+    if std::fs::create_dir_all(p.parent().unwrap()).is_ok() && std::fs::write(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+pub fn remove_pear_item() {
+    if let Some(p) = pear_item_path() {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// "Hide" the main window: fully transparent, click-through, off-screen, no taskbar button.
@@ -411,6 +504,7 @@ pub fn run_guard(pid: u32) {
         WaitForSingleObject(h, INFINITE);
         let _ = CloseHandle(h);
     }
+    remove_pear_item(); // killed from the Task Manager: the bar item would stay behind
     init();
     let txt = guard_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let l: Vec<&str> = txt.lines().collect();

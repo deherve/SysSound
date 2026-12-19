@@ -156,6 +156,7 @@ fn tray_toggle() {
 }
 
 fn tray_quit() -> ! {
+    sys::remove_pear_item();
     restore_ducked();
     if EP_MUTED.load(std::sync::atomic::Ordering::SeqCst) {
         sys::set_endpoint_mute(false);
@@ -187,6 +188,9 @@ pub struct App {
     devices: Vec<sys::Device>,
     pinned: Option<String>,
     lock_output: bool,
+    shell_icon: bool,
+    pear_text: String,
+    url_registered: bool,
     apps: Vec<AppEntry>,
     engine: Option<Engine>,
     engine_on: bool,
@@ -231,6 +235,7 @@ pub struct App {
     view_h: f32,
     fly_inside: bool,
     polled_hover: bool,
+    painted: bool,
     fly_h: f32,
     /// Some(frames drawn so far) while starting hidden in the tray (--tray)
     pub start_hidden: Option<u8>,
@@ -255,6 +260,9 @@ impl Default for App {
             devices: vec![],
             pinned: None,
             lock_output: true,
+            shell_icon: false,
+            pear_text: "?".into(), // not empty: the first pass removes an item left behind by a killed run, when the setting is off
+            url_registered: false,
             apps: vec![],
             engine: None,
             engine_on: true,
@@ -269,7 +277,7 @@ impl Default for App {
             fx: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             eq_q: [crate::engine::Q_DEFAULT; EQ_BANDS],
             master_volume: sys::master(),
-            last_refresh: std::time::Instant::now(),
+            last_refresh: std::time::Instant::now() - std::time::Duration::from_secs(10),
             tray: None,
             mute_all: false,
             balance: 0.0,
@@ -293,6 +301,7 @@ impl Default for App {
             view_h: 600.0,
             fly_inside: false,
             polled_hover: false,
+            painted: false,
             fly_h: 200.0,
             start_hidden: None,
             icon_set: false,
@@ -317,7 +326,7 @@ impl Default for App {
         a.prev_engine_on = a.engine_on;
         #[cfg(feature = "shots")]
         a.test_hooks();
-        a.refresh();
+        // no refresh() here: the first frame is drawn first (see poll_audio); the device/session scan costs ~25 ms
         if std::env::var("EFRAME_SCREENSHOT_TO").is_err() {
             update::spawn_checker();
         }
@@ -427,6 +436,7 @@ impl eframe::App for App {
 
     // Give the sound back to the real device: the virtual one has no listener once we quit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        sys::remove_pear_item();
         restore_ducked();
         if EP_MUTED.load(std::sync::atomic::Ordering::SeqCst) {
             sys::set_endpoint_mute(false);
@@ -741,8 +751,8 @@ impl App {
         }
         let b = |v: bool| v as u8;
         let mut t = format!(
-            "engine_on={}\nlock_output={}\neq_gain={}\npreset={}\ndirty={}\n",
-            b(self.engine_on), b(self.lock_output),
+            "engine_on={}\nlock_output={}\nshell_icon={}\neq_gain={}\npreset={}\ndirty={}\n",
+            b(self.engine_on), b(self.lock_output), b(self.shell_icon),
             self.eq_gain.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","),
             self.presets[self.eq_selected_preset].0.replace('\n', " "), b(self.dirty),
         );
@@ -787,6 +797,7 @@ impl App {
                 }
                 "engine_on" => self.engine_on = on,
                 "lock_output" => self.lock_output = on,
+                "shell_icon" => self.shell_icon = on,
                 "dirty" => self.dirty = on,
                 "pinned" => self.pinned = Some(v.to_string()),
                 "auto_switch" => self.auto_switch = on,
@@ -992,17 +1003,51 @@ impl App {
         });
     }
 
+    /// "Replacement desktop" setting: a status item in the bar (volume, click = quick panel) and the `syssound://` link behind it.
+    fn shell_integration(&mut self, ctx: &egui::Context) {
+        if !self.shell_icon {
+            if !self.pear_text.is_empty() {
+                self.pear_text.clear();
+                sys::remove_pear_item();
+            }
+            return;
+        }
+        if !self.url_registered {
+            self.url_registered = true;
+            std::thread::spawn(sys::register_url_scheme);
+        }
+        if sys::take_flyout_request() {
+            let (x, y) = sys::cursor();
+            if let Ok(mut f) = FLY.lock() {
+                f.open = true;
+                f.hidden = false;
+                f.pos = (x as f32, y as f32);
+                f.left_at = None;
+                f.seen = Some(std::time::Instant::now() + std::time::Duration::from_secs(6)); // time to move the pointer onto it
+            }
+            ctx.request_repaint();
+        }
+        let text = if MUTE_ALL.load(std::sync::atomic::Ordering::SeqCst) { "🔇".to_string() } else { format!("🔊 {}%", (self.master_volume * 100.0).round()) };
+        if text != self.pear_text {
+            sys::write_pear_item(&text);
+            self.pear_text = text;
+        }
+    }
+
     fn poll_audio(&mut self, ctx: &egui::Context) {
         // Hidden in the tray: 2 updates/s are enough (flyout, toast and tray events wake the loop themselves).
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.ghosted && self.fx_test.is_none() && self.start_hidden.is_none() && !self.duck_on { 500 } else { 100 }));
         self.ghosted = sys::is_ghost(); // also true/false when another process showed the window
+        self.shell_integration(ctx);
         if self.ghosted && self.last_trim.elapsed().as_secs() >= 30 {
             self.last_trim = std::time::Instant::now();
             sys::trim_memory();
         }
         // Session/device enumeration is the main idle cost: every 3 s while hidden, 1 s when someone may be looking.
         let looking = !self.ghosted || FLY.lock().map(|f| f.open).unwrap_or(true);
-        if self.last_refresh.elapsed().as_millis() > if looking { 1000 } else { 3000 } && !ctx.input(|i| i.pointer.any_down()) {
+        if !std::mem::replace(&mut self.painted, true) {
+            ctx.request_repaint(); // first frame: draw it, scan on the next one
+        } else if self.last_refresh.elapsed().as_millis() > if looking { 1000 } else { 3000 } && !ctx.input(|i| i.pointer.any_down()) {
             self.refresh();
         }
     }

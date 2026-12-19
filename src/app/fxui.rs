@@ -714,6 +714,9 @@ impl App {
         if ui.add_sized([ui.available_width(), 26.0], egui::Button::new(T::new(tr("Relancer SysSound", "Restart SysSound")).size(12.0).color(p.dim))).clicked() {
             super::tray_restart();
         }
+        if self.shell_icon && ui.add_sized([ui.available_width(), 26.0], egui::Button::new(T::new(tr("Quitter SysSound", "Quit SysSound")).size(12.0).color(p.dim))).clicked() {
+            super::tray_quit(); // no tray menu in a replacement desktop: the only way out besides the Task Manager
+        }
     }
 
     /// Output device select (same behaviour as the classic top bar).
@@ -781,6 +784,10 @@ impl App {
                 setting_row(ui, tr("Verrouiller la sortie", "Lock output"), |ui| {
                     fx_switch(ui, &mut self.lock_output, tr("Verrouiller la sortie", "Lock output"));
                     ui.label(T::new(tr("remet la sortie choisie si Windows la change", "puts the chosen output back if Windows changes it")).size(12.0).color(p.dim));
+                });
+                setting_row(ui, tr("Bureau de remplacement", "Replacement desktop"), |ui| {
+                    fx_switch(ui, &mut self.shell_icon, tr("Bureau de remplacement", "Replacement desktop"));
+                    ui.label(T::new(tr("élément « volume » dans la barre du haut de PearUI : un clic ouvre l'aperçu rapide", "volume item in PearUI's top bar: a click opens the quick panel")).size(12.0).color(p.dim));
                 });
                 let st = update::status();
                 setting_row(ui, tr("Mises à jour", "Updates"), |ui| {

@@ -20,7 +20,11 @@ fn main() {
 
     // One instance only: a second launch just brings the first window back.
     if std::env::var("EFRAME_SCREENSHOT_TO").is_err() && !sys::single_instance() {
-        sys::show_window();
+        if args.iter().any(|a| a.starts_with("syssound:")) {
+            sys::signal_flyout(); // the bar's status item: show the quick panel, not the window
+        } else {
+            sys::show_window();
+        }
         return;
     }
     spawn_guard();
