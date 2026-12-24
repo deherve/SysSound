@@ -4,6 +4,18 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.2.1
+
+- Égaliseur : le son ne se coupe plus avec une sortie à 8, 16 ou 24 kHz (casque Bluetooth en mode mains libres).
+- « Couper tout le son » : l'appareil coupé est toujours celui qui est rétabli, même après un changement de sortie, un plantage ou une fermeture forcée.
+- « Verrouiller la sortie » désactivé : couper ou allumer le moteur change bien la sortie de Windows (plus de silence).
+- Moteur audio en erreur : le son revient sur la vraie sortie après quelques secondes, avec un message ; SysSound continue d'essayer.
+- Une application lancée pendant un boost ou un ducking garde son volume (elle montait jusqu'à 150 %).
+- Quitter ou désactiver SysSound pendant un boost rend leur volume aux autres applications ; le boost revient à la réactivation.
+- Fuite de mémoire corrigée.
+- Aperçu rapide : il ne se ferme plus dès que la souris en sort après quelques secondes d'utilisation.
+- L'installateur et la désinstallation demandent de quitter SysSound s'il est ouvert.
+
 ## 0.2.0
 
 - L'aperçu rapide s'ouvre maintenant par un clic sur l'icône (un 2e clic le ferme), plus au simple survol. Double-clic : ouvre la fenêtre.

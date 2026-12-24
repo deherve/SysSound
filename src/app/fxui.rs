@@ -360,8 +360,9 @@ impl App {
             glass(ui, w, 0.0, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, if on { p.ok } else { p.off });
-                    ui.label(T::new(if on { tr("Service actif", "Service on") } else { tr("Service inactif", "Service off") }).size(12.0));
+                    let failed = self.engine_on && self.failed();
+                    ui.painter().circle_filled(r.center(), 4.0, if on { p.ok } else if failed { p.warn } else { p.off });
+                    ui.label(T::new(if failed { tr("Erreur du moteur", "Engine error") } else if on { tr("Service actif", "Service on") } else { tr("Service inactif", "Service off") }).size(12.0));
                 });
                 ui.label(T::new(tr("Optimisation audio en temps réel", "Real-time audio optimization")).size(11.0).color(p.dim));
             });
@@ -485,7 +486,7 @@ impl App {
         } else {
             dashed(ui.painter(), pos2(rect.left() + 14.0, rect.center().y), pos2(rect.right() - 14.0, rect.center().y), p.accent.gamma_multiply(0.6));
             if !self.active() {
-                ui.painter().text(rect.center() + vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, tr("Moteur inactif : aucun périphérique virtuel (voir Réglages)", "Engine inactive: no virtual device (see Settings)"), egui::FontId::proportional(11.0), p.dim);
+                ui.painter().text(rect.center() + vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, format!("{} {}", tr("Moteur inactif :", "Engine inactive:"), self.inactive_reason()), egui::FontId::proportional(11.0), p.dim);
             }
         }
         ui.add_space(8.0);
@@ -682,7 +683,7 @@ impl App {
                 }
                 ui.label(T::new(format!("{:.0}%", m)).size(11.0).color(p.dim));
             });
-            let (engine_ok, flyout_max) = (self.engine.is_some() && self.virt.is_some() && self.engine_on, 150.0);
+            let (engine_ok, flyout_max) = (self.active(), 150.0);
             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                 for app in self.apps.iter_mut() {
                     ui.horizontal(|ui| {
@@ -861,8 +862,8 @@ impl App {
         ui.label(T::new(tr("Contrôlez le volume par application", "Control the volume of each app")).size(11.0).color(p.dim));
         ui.add_space(6.0);
         if !self.active() {
-            ui.label(T::new(tr("Boost au-dessus de 100 % indisponible : aucun périphérique virtuel.", "Boost above 100% unavailable: no virtual device.")).size(11.0).color(p.warn));
-            if ui.small_button(tr("Obtenir VB-Cable (site officiel)", "Get VB-Cable (official site)")).clicked() {
+            ui.label(T::new(format!("{} {}", tr("Boost au-dessus de 100 % indisponible :", "Boost above 100% unavailable:"), self.inactive_reason())).size(11.0).color(p.warn));
+            if self.virt.is_none() && ui.small_button(tr("Obtenir VB-Cable (site officiel)", "Get VB-Cable (official site)")).clicked() {
                 sys::open_url("https://vb-audio.com/Cable/");
             }
             ui.add_space(6.0);
@@ -901,7 +902,7 @@ impl App {
             ui.label(T::new(format!("{:.0}%", self.master_volume * 100.0)).size(11.0).color(p.dim));
         });
         ui.add_space(4.0);
-        let boost_ok = self.engine.is_some() && self.virt.is_some() && self.engine_on;
+        let boost_ok = self.active();
         egui::ScrollArea::vertical().auto_shrink([false, true]).max_height((self.view_h - 290.0).max(160.0)).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 24.0;
             let sl_w = (ui.available_width() - 24.0 - 78.0 - 40.0 - 36.0 - 70.0 - 5.0 * ui.spacing().item_spacing.x - 14.0).max(50.0);

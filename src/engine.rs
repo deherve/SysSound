@@ -51,13 +51,15 @@ pub struct Engine {
     /// (virtual input device name, real output device name); None = engine stopped
     pub target: Arc<Mutex<Option<(String, String)>>>,
     pub status: Arc<Mutex<String>>,
+    /// the streams cannot be kept running: the UI gives the sound back to the real output until they are stable again
+    pub failed: Arc<AtomicBool>,
     /// last output samples (mono) + sample rate, for the spectrum analyser
     pub tap: Arc<Mutex<(f32, VecDeque<f32>)>>,
 }
 
 impl Engine {
     pub fn start() -> Self {
-        let e = Engine { params: Default::default(), target: Default::default(), status: Arc::new(Mutex::new(tr("Moteur arrêté", "Engine stopped").into())), tap: Default::default() };
+        let e = Engine { params: Default::default(), target: Default::default(), status: Arc::new(Mutex::new(tr("Moteur arrêté", "Engine stopped").into())), failed: Default::default(), tap: Default::default() };
         let e2 = e.clone();
         std::thread::spawn(move || e2.supervise());
         e
@@ -68,13 +70,26 @@ impl Engine {
         let err = Arc::new(AtomicBool::new(false));
         let mut cur: Option<(String, String)> = None;
         let mut streams: Option<(Stream, Stream)> = None;
+        let (mut fails, mut since) = (0u32, std::time::Instant::now());
         loop {
             std::thread::sleep(std::time::Duration::from_millis(800));
             let want = self.target.lock().unwrap().clone();
-            if want == cur && !err.swap(false, Ordering::Relaxed) && (streams.is_some() || want.is_none()) {
+            let broke = err.swap(false, Ordering::Relaxed);
+            if want == cur && !broke && (streams.is_some() || want.is_none()) {
+                if fails > 0 && since.elapsed().as_secs() >= 5 {
+                    fails = 0; // stable again (a stream that opens then dies at once must not make the output flip back and forth)
+                    self.failed.store(false, Ordering::Relaxed);
+                }
                 continue;
             }
+            if want != cur {
+                fails = 0;
+                self.failed.store(false, Ordering::Relaxed);
+            } else if broke {
+                fails += 1;
+            }
             streams = None;
+            since = std::time::Instant::now();
             cur = want.clone();
             let msg = match want {
                 None => tr("Moteur arrêté", "Engine stopped").to_string(),
@@ -83,9 +98,15 @@ impl Engine {
                         streams = Some(s);
                         tr("Moteur actif", "Engine running").into()
                     }
-                    Err(e) => e,
+                    Err(e) => {
+                        fails += 1;
+                        e
+                    }
                 },
             };
+            if fails >= 5 {
+                self.failed.store(true, Ordering::Relaxed); // ~4 s without sound; keep trying in the background
+            }
             *self.status.lock().unwrap() = msg;
         }
     }
@@ -447,11 +468,13 @@ impl Dsp {
         if self.last.as_ref() == Some(p) {
             return;
         }
-        let mut c: Vec<Coef> = (0..BANDS).filter(|&i| p.gains[i].abs() > 0.05).map(|i| peaking(FREQS[i], p.gains[i], p.q[i].clamp(0.3, 6.0), self.sr)).collect();
+        // Bands near or above half the sample rate make unstable filters (8/16/24 kHz outputs: Bluetooth hands-free).
+        let top = self.sr * 0.45;
+        let mut c: Vec<Coef> = (0..BANDS).filter(|&i| p.gains[i].abs() > 0.05 && FREQS[i] < top).map(|i| peaking(FREQS[i], p.gains[i], p.q[i].clamp(0.3, 6.0), self.sr)).collect();
         if p.bass > 0.0 {
             c.push(shelf(120.0, p.bass * 1.2, self.sr, false));
         }
-        if p.clarity > 0.0 {
+        if p.clarity > 0.0 && 6000.0 < top {
             c.push(shelf(6000.0, p.clarity, self.sr, true));
         }
         if c.len() != self.coefs.len() {
@@ -470,6 +493,11 @@ impl Dsp {
                 z[1] = c[2] * x[ch] - c[4] * y;
                 x[ch] = y;
             }
+        }
+        if !(x[0].is_finite() && x[1].is_finite()) {
+            // one bad sample would stay in the filters and silence the output for good
+            self.z.iter_mut().flatten().for_each(|z| *z = [0.0; 2]);
+            x = [0.0; 2];
         }
         if p.surround > 0.0 {
             let (m, s) = ((x[0] + x[1]) / 2.0, (x[0] - x[1]) / 2.0 * (1.0 + 0.14 * p.surround));
@@ -627,6 +655,43 @@ mod tests {
     fn play_load() {
         let _s = test_stream(1).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(45));
+    }
+    #[test]
+    fn eq_is_stable_at_every_sample_rate() {
+        for sr in [8000.0, 16000.0, 24000.0, 32000.0, 44100.0, 48000.0, 96000.0] {
+            for db in [6.0, -6.0, 12.0] {
+                let mut d = Dsp::new(sr);
+                let p = Params { gains: [db; BANDS], bass: 10.0, clarity: 10.0, gain: 1.0, ..Default::default() };
+                d.update(&p);
+                for i in 0..sr as usize {
+                    let (l, _) = d.process((i as f32 * 0.3).sin() * 0.5, 0.1, &p);
+                    assert!(l.is_finite(), "{sr} Hz {db} dB");
+                }
+                let tail = (0..sr as usize).map(|_| d.process(0.0, 0.0, &p).0).last().unwrap();
+                assert!(tail.abs() < 1e-3, "{sr} Hz {db} dB does not settle: {tail}");
+                assert!(d.z.iter().flatten().flatten().all(|v| v.is_finite()));
+            }
+        }
+    }
+    #[test]
+    fn an_engine_that_cannot_start_reports_it() {
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(6000));
+        let e = Engine::start();
+        *e.target.lock().unwrap() = Some(("no such device".into(), "no such device".into()));
+        wait();
+        assert!(e.failed.load(Ordering::Relaxed));
+        *e.target.lock().unwrap() = None;
+        wait();
+        assert!(!e.failed.load(Ordering::Relaxed));
+    }
+    #[test]
+    fn a_bad_sample_does_not_silence_the_output() {
+        let mut d = Dsp::new(48000.0);
+        let p = Params { gains: [3.0; BANDS], gain: 1.0, ..Default::default() };
+        d.update(&p);
+        d.process(f32::NAN, 0.0, &p);
+        let peak = (0..4800).map(|i| d.process((i as f32 * 0.1).sin() * 0.3, 0.0, &p).0.abs()).fold(0.0, f32::max);
+        assert!(peak > 0.1, "{peak}");
     }
     #[test]
     fn balance_and_mono() {

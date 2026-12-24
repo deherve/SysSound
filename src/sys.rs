@@ -65,7 +65,12 @@ fn enumerator() -> Option<IMMDeviceEnumerator> {
 }
 
 fn dev_id(d: &IMMDevice) -> Option<String> {
-    unsafe { d.GetId().ok().and_then(|p| p.to_string().ok()) }
+    unsafe {
+        let p = d.GetId().ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _)); // ours to free; called ~10 times per refresh
+        s
+    }
 }
 
 pub fn default_id() -> Option<String> {
@@ -112,12 +117,15 @@ pub fn master() -> f32 {
     endpoint_volume().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar().ok() }).unwrap_or(0.0)
 }
 
-/// Mute / unmute the default output device itself (used for "mute all" when the engine is not running).
-pub fn set_endpoint_mute(m: bool) {
-    if let Some(e) = endpoint_volume() {
-        unsafe {
-            let _ = e.SetMute(m, std::ptr::null());
-        }
+/// Mute / unmute one output device (used for "mute all" when the engine is not running). False when it is not reachable (unplugged).
+pub fn set_endpoint_mute(id: &str, m: bool) -> bool {
+    let w: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+    let Some(e) = enumerator() else { return false };
+    unsafe {
+        e.GetDevice(PCWSTR(w.as_ptr()))
+            .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
+            .and_then(|v| v.SetMute(m, std::ptr::null()))
+            .is_ok()
     }
 }
 
@@ -275,11 +283,31 @@ mod tests {
     }
 
     #[test]
+    fn guard_file_keeps_the_muted_devices() {
+        let ids = vec!["{0.0}.{a}".to_string(), "{0.0}.{b}".to_string()];
+        let t = super::with_muted("1\nvirt\nreal\n\n", &ids);
+        assert_eq!(t, "1\nvirt\nreal\n{0.0}.{a}|{0.0}.{b}\n");
+        assert_eq!(super::muted_in(&t), ids);
+        assert!(super::muted_in(&super::with_muted(&t, &[])).is_empty());
+        assert_eq!(super::with_muted("", &ids[..1]), "\n\n\n{0.0}.{a}\n");
+        assert!(super::muted_in("1\nvirt\nreal\n1\n").is_empty(), "old format");
+    }
+
+    #[test]
     fn flyout_signal_is_taken_once() {
         assert!(!super::take_flyout_request());
         super::signal_flyout();
         assert!(super::take_flyout_request());
         assert!(!super::take_flyout_request());
+    }
+
+    #[test]
+    fn a_device_is_muted_by_its_id() {
+        super::init();
+        assert!(!super::set_endpoint_mute("no such device", false));
+        let (Some(id), Some(v)) = (super::default_id(), super::endpoint_volume()) else { return };
+        let now = unsafe { v.GetMute() }.unwrap().as_bool();
+        assert!(super::set_endpoint_mute(&id, now)); // same state again: nothing audible
     }
 
     #[test]
@@ -479,11 +507,40 @@ fn guard_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("SysSound").join("guard.txt"))
 }
 
-/// Written by the app on every refresh: what the guard process must restore if the app dies while the engine is on.
-pub fn write_guard(active: bool, virt: &str, restore: &str, muted: bool) {
-    if let Some(p) = guard_path() {
-        let _ = std::fs::write(p, format!("{}\n{virt}\n{restore}\n{}\n", active as u8, muted as u8));
+/// What the guard process must restore if the app dies: engine on or off, virtual device, real output, devices we muted.
+pub fn write_guard(active: bool, virt: &str, restore: &str, muted: &[String]) {
+    save_guard(format!("{}\n{virt}\n{restore}\n{}\n", active as u8, muted.join("|")));
+}
+
+fn save_guard(t: String) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let (Some(p), Ok(mut last)) = (guard_path(), LAST.lock()) else { return };
+    if *last != t && std::fs::write(p, &t).is_ok() {
+        *last = t;
     }
+}
+
+fn read_guard() -> String {
+    guard_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
+}
+
+/// Devices listed as muted on the 4th line ("0" / "1" there come from versions before 0.2.1).
+fn muted_in(txt: &str) -> Vec<String> {
+    txt.lines().nth(3).unwrap_or("").split('|').filter(|s| s.len() > 1).map(String::from).collect()
+}
+
+fn with_muted(txt: &str, muted: &[String]) -> String {
+    let l: Vec<&str> = txt.lines().chain(std::iter::repeat("")).take(3).collect();
+    format!("{}\n{}\n", l.join("\n"), muted.join("|"))
+}
+
+/// Devices a previous run muted and could not give back.
+pub fn guard_muted() -> Vec<String> {
+    muted_in(&read_guard())
+}
+
+pub fn set_guard_muted(muted: &[String]) {
+    save_guard(with_muted(&read_guard(), muted));
 }
 
 /// Guard process (`syssound --guard <pid>`): waits for the app to die, then, if the virtual device is still the
@@ -506,15 +563,18 @@ pub fn run_guard(pid: u32) {
     }
     remove_pear_item(); // killed from the Task Manager: the bar item would stay behind
     init();
-    let txt = guard_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let txt = read_guard();
     let l: Vec<&str> = txt.lines().collect();
     if let [active, virt, restore, ..] = l[..] {
         if active == "1" && default_id().as_deref() == Some(virt) {
             set_default(restore);
         }
     }
-    if l.get(3) == Some(&"1") {
-        set_endpoint_mute(false); // the app died while it had muted the output device: don't leave the PC silent
+    // the app died while it had muted an output device: don't leave the PC silent
+    let mut muted = muted_in(&txt);
+    if !muted.is_empty() {
+        muted.retain(|id| !set_endpoint_mute(id, false));
+        set_guard_muted(&muted);
     }
 }
 

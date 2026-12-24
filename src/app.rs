@@ -81,15 +81,24 @@ fn toast(msg: impl Into<String>) {
     }
 }
 
-// "Mute all": engine silence when the engine runs, otherwise the output device is muted (EP_MUTED).
+// "Mute all": engine silence when the engine runs, otherwise the output device is muted.
 static MUTE_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static EP_MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Output devices we muted and must unmute (one that is unplugged stays here until it comes back).
+static EP_MUTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+fn release_mute() {
+    if let Ok(mut v) = EP_MUTED.lock() {
+        if !v.is_empty() {
+            v.retain(|id| !sys::set_endpoint_mute(id, false));
+            sys::set_guard_muted(&v);
+        }
+    }
+}
 fn tray_mute() {
     use std::sync::atomic::Ordering::SeqCst;
     MUTE_ALL.store(!MUTE_ALL.load(SeqCst), SeqCst);
 }
 
-// Pre-ducking session volumes, so that quitting while ducked gives every app its real volume back.
+// Session volumes without ducking nor boost, so that quitting gives every app its real volume back.
 static DUCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DUCK_ORIG: std::sync::Mutex<Vec<(Vec<u32>, f32, bool)>> = std::sync::Mutex::new(Vec::new());
 fn restore_ducked() {
@@ -110,6 +119,27 @@ fn engine_gain(levels: impl Iterator<Item = f32>) -> f32 {
 /// Windows session volume for an app wanting `volume` % : the engine multiplies by `gain`, so divide it out (a session caps at 100 %).
 fn session_level(volume: f32, gain: f32, on_engine: bool) -> f32 {
     (volume / 100.0 / if on_engine { gain } else { 1.0 }).min(1.0)
+}
+
+/// Volume (%) wanted for a session read at `raw`. The boost and the ducking are only undone on a session we have already set:
+/// an app seen for the first time (`new`) takes its remembered volume, or keeps its own.
+fn wanted_volume(raw: f32, gain: f32, duck: f32, new: bool, saved: Option<f32>) -> f32 {
+    if new { saved.unwrap_or(raw * 100.0) } else { (raw * 100.0 * gain / duck).min(150.0) }
+}
+
+/// Volume to remember. Without the engine an app is capped at 100 %: that must not erase the boost chosen earlier.
+fn volume_to_save(now: f32, boostable: bool, saved: Option<f32>) -> f32 {
+    match saved {
+        Some(s) if !boostable && s > 100.0 && now >= 99.5 => s,
+        _ => now,
+    }
+}
+
+/// Default output to set in Windows, if any. The lock enforces it all the time; otherwise only when the engine starts, stops
+/// or fails (`changed`), and an output the user picked in Windows is left alone.
+fn default_to_set<'a>(active: bool, changed: bool, lock: bool, cur: &str, virt: Option<&'a str>, pinned: Option<&'a str>) -> Option<&'a str> {
+    let want = if active { virt } else { pinned }?;
+    (want != cur && (lock || (changed && (active || virt == Some(cur))))).then_some(want)
 }
 
 /// "1,2,3" -> N numbers clamped to lo..=hi; None when the count is wrong or a value is not a finite number.
@@ -162,15 +192,13 @@ fn tray_toggle() {
 
 fn tray_quit() -> ! {
     sys::remove_pear_item();
-    restore_ducked();
-    if EP_MUTED.load(std::sync::atomic::Ordering::SeqCst) {
-        sys::set_endpoint_mute(false);
-    }
+    release_mute();
     if let Ok(c) = CTL.lock() {
         if let (Some(_), Some(r)) = (&c.virt, &c.restore) {
             sys::set_default(r);
         }
     }
+    restore_ducked(); // after the output change: the boosted engine must not play the raised sessions
     std::process::exit(0)
 }
 
@@ -229,7 +257,12 @@ pub struct App {
     tray_rx: Option<std::sync::mpsc::Receiver<Tray>>,
     quitting: bool,
     saved_apps: std::collections::BTreeMap<String, (f32, bool)>,
-    restored: std::collections::HashSet<String>,
+    /// sessions already set: (pid, on the default output, engine active). Any other combination is a new Windows session.
+    restored: std::collections::HashSet<(u32, bool, bool)>,
+    was_active: bool,
+    was_failed: bool,
+    /// "mute all" is applied to the output device itself
+    ep_mute: bool,
     last_saved: String,
     notice: String,
     /// effect test in progress: (effect index, start, playing stream)
@@ -298,6 +331,9 @@ impl Default for App {
             quitting: false,
             saved_apps: Default::default(),
             restored: Default::default(),
+            was_active: false,
+            was_failed: false,
+            ep_mute: false,
             last_saved: String::new(),
             notice: String::new(),
             fx_test: None,
@@ -322,6 +358,9 @@ impl Default for App {
         // No engine while taking a check screenshot: it would switch the real default device.
         if std::env::var("EFRAME_SCREENSHOT_TO").is_err() {
             a.engine = Some(Engine::start());
+            if let Ok(mut v) = EP_MUTED.lock() {
+                *v = sys::guard_muted(); // left muted by a killed run: the first refresh gives them back
+            }
         }
         a.pinned = sys::default_id();
         a.load_settings();
@@ -439,14 +478,12 @@ impl eframe::App for App {
     // Give the sound back to the real device: the virtual one has no listener once we quit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         sys::remove_pear_item();
-        restore_ducked();
-        if EP_MUTED.load(std::sync::atomic::Ordering::SeqCst) {
-            sys::set_endpoint_mute(false);
-        }
+        release_mute();
         self.save_settings();
         if let (Some(_), Some(p)) = (&self.virt, &self.pinned) {
             sys::set_default(p);
         }
+        restore_ducked();
     }
 }
 
@@ -532,6 +569,7 @@ impl App {
             Err(_) => return,
         };
         if !open {
+            self.fly_inside = false;
             return;
         }
         if !self.fly_inside && (left_at.is_some_and(|t| t.elapsed().as_millis() > 900) || seen.is_some_and(|t| t.elapsed().as_secs() >= 4)) {
@@ -575,6 +613,7 @@ impl App {
                 f.left_at = None;
             } else if self.fly_inside {
                 f.left_at = Some(std::time::Instant::now());
+                f.seen = f.left_at; // the time spent in the panel must not count as "pointer lost"
             }
             if open_main {
                 f.open = false;
@@ -626,7 +665,23 @@ impl App {
     }
 
     fn active(&self) -> bool {
-        self.engine.is_some() && self.engine_on && self.virt.is_some()
+        self.engine.is_some() && self.engine_on && self.virt.is_some() && !self.failed()
+    }
+
+    /// The engine cannot run (device busy, unsupported format...): the sound goes to the real output meanwhile.
+    fn failed(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.failed.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Why effects and boost are off, for the user.
+    fn inactive_reason(&self) -> &'static str {
+        if self.virt.is_none() {
+            tr("aucun périphérique virtuel (voir Paramètres)", "no virtual device (see Settings)")
+        } else if self.engine_on {
+            tr("erreur du moteur audio, nouvel essai en cours (voir Paramètres)", "audio engine error, retrying (see Settings)")
+        } else {
+            tr("SysSound est désactivé", "SysSound is off")
+        }
     }
 
     fn refresh(&mut self) {
@@ -658,21 +713,32 @@ impl App {
         self.known_devs = ids;
         // Pinned device vanished (e.g. headset unplugged) or was the virtual one at startup: fall back.
         if !self.devices.iter().any(|d| Some(&d.id) == self.pinned.as_ref()) {
-            let keep = self.pinned.is_some() && !self.lock_output;
+            let keep = self.pinned.is_some() && !self.lock_output && !self.active(); // the engine always needs a real output
             if !keep {
                 self.pinned = self.devices.first().map(|d| d.id.clone()).or(self.pinned.take());
             }
         }
         // "Output changes by itself after a headset" fix: keep the wanted default device.
-        let want = if self.active() { self.virt.as_ref().map(|d| d.id.clone()) } else { self.pinned.clone() };
-        if self.lock_output {
-            if let (Some(w), Some(cur)) = (want, sys::default_id()) {
-                if w != cur && sys::set_default(&w) {
-                    self.notice = tr("Sortie audio remise sur l'appareil choisi", "Audio output put back on the chosen device").into();
-                    toast(self.notice.clone());
+        let (active, failed) = (self.active(), self.engine_on && self.failed());
+        if failed && !self.was_failed {
+            toast(tr("Erreur du moteur audio : son sans effets", "Audio engine error: sound without effects"));
+        }
+        self.was_failed = failed;
+        if let Some(cur) = sys::default_id() {
+            let changed = active != self.was_active || failed;
+            match default_to_set(active, changed, self.lock_output, &cur, self.virt.as_ref().map(|d| d.id.as_str()), self.pinned.as_deref()) {
+                None => self.was_active = active,
+                Some(w) => {
+                    if sys::set_default(w) {
+                        self.was_active = active;
+                        if !changed {
+                            toast(tr("Sortie audio remise sur l'appareil choisi", "Audio output put back on the chosen device"));
+                        }
+                    }
                 }
             }
         }
+        self.sync_endpoint_mute();
         if let Some(e) = &self.engine {
             let out = self.devices.iter().find(|d| Some(&d.id) == self.pinned.as_ref()).map(|d| d.name.clone());
             *e.target.lock().unwrap() = match (&self.virt, out) {
@@ -686,46 +752,54 @@ impl App {
             c.out = self.devices.iter().find(|d| Some(&d.id) == self.pinned.as_ref()).map(|d| d.name.clone());
             c.target = self.engine.as_ref().map(|e| e.target.clone());
         }
-        if let (Some(v), Some(r)) = (&self.virt, &self.pinned) {
-            sys::write_guard(self.active(), &v.id, r, EP_MUTED.load(std::sync::atomic::Ordering::SeqCst));
+        if let (Some(_), Ok(m)) = (&self.engine, EP_MUTED.lock()) {
+            sys::write_guard(active, self.virt.as_ref().map_or("", |v| v.id.as_str()), self.pinned.as_deref().unwrap_or(""), &m);
         }
-        let g = if self.active() { self.gain } else { 1.0 };
-        self.apps = sys::sessions()
-            .into_iter()
-            .map(|s| AppEntry { name: s.name, volume: s.volume * if s.on_default { g } else { 1.0 } * 100.0, muted: s.muted, pids: s.pids, peak: s.peak, on_engine: s.on_default })
-            .collect();
+        let g = if active { self.gain } else { 1.0 };
+        let mut seen = std::collections::HashSet::new();
+        let mut restore = false;
+        let mut apps = vec![];
+        for s in sys::sessions() {
+            let keys: Vec<_> = s.pids.iter().map(|p| (*p, s.on_default, active)).collect();
+            let new = keys.iter().any(|k| !self.restored.contains(k));
+            seen.extend(keys);
+            restore |= new;
+            let saved = self.saved_apps.get(&s.name).copied();
+            let duck = if self.is_prio(&s.name) { 1.0 } else { self.duck_applied };
+            apps.push(AppEntry {
+                volume: wanted_volume(s.volume, if s.on_default { g } else { 1.0 }, duck, new, saved.map(|v| v.0)),
+                muted: saved.filter(|_| new).map_or(s.muted, |v| v.1),
+                name: s.name,
+                pids: s.pids,
+                peak: s.peak,
+                on_engine: s.on_default,
+            });
+        }
+        self.apps = apps;
+        self.restored = seen;
         self.master_volume = sys::master();
         if !self.ghosted {
             self.idle_voice = sys::running_voice_apps().into_iter().filter(|n| !self.apps.iter().any(|a| &a.name == n)).collect();
         }
-        if self.duck_applied < 0.999 {
-            // sessions read back ducked volumes: recover what the user set
-            let f = self.duck_applied;
-            let flags: Vec<bool> = self.apps.iter().map(|a| self.is_prio(&a.name)).collect();
-            for (a, prio) in self.apps.iter_mut().zip(flags) {
-                if !prio {
-                    a.volume = (a.volume / f).min(150.0);
-                }
-            }
-        }
-        // Re-apply the remembered volume the first time each app shows up, then remember current values.
-        let mut restore = false;
-        for a in self.apps.iter_mut() {
-            if self.restored.insert(a.name.clone()) {
-                if let Some((v, m)) = self.saved_apps.get(&a.name) {
-                    a.volume = *v;
-                    a.muted = *m;
-                    restore = true;
-                }
-            }
-        }
         if restore {
             self.apply_volumes();
-        }
-        for a in self.apps.iter().filter(|a| remember(&a.name)) {
-            self.saved_apps.insert(a.name.clone(), (a.volume, a.muted));
+        } else {
+            self.remember_volumes();
         }
         self.save_settings();
+    }
+
+    /// Keep what the user wants for each app: for its next session, and to put it back on quit.
+    fn remember_volumes(&mut self) {
+        let engine = self.active();
+        for a in &self.apps {
+            let saved = self.saved_apps.get(&a.name).map(|v| v.0);
+            self.saved_apps.insert(a.name.clone(), (volume_to_save(a.volume, engine && a.on_engine, saved), a.muted));
+        }
+        DUCKED.store(self.duck_applied < 0.999 || self.gain > 1.0, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut v) = DUCK_ORIG.lock() {
+            *v = self.apps.iter().map(|a| (a.pids.clone(), session_level(a.volume, 1.0, false), a.muted)).collect();
+        }
     }
 
     fn settings_path() -> Option<std::path::PathBuf> {
@@ -835,18 +909,13 @@ impl App {
             }
         });
         self.gain = if engine { engine_gain(self.apps.iter().filter(|a| a.on_engine).map(|a| a.volume / 100.0)) } else { 1.0 };
-        let mut orig = Vec::with_capacity(self.apps.len());
         for a in &self.apps {
             let base = session_level(a.volume, self.gain, a.on_engine);
             let f = if self.is_prio(&a.name) { 1.0 } else { self.duck_gain };
             sys::set_app(&a.pids, base * f, a.muted);
-            orig.push((a.pids.clone(), base, a.muted));
         }
         self.duck_applied = self.duck_gain;
-        DUCKED.store(self.duck_gain < 0.999, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut v) = DUCK_ORIG.lock() {
-            *v = orig;
-        }
+        self.remember_volumes();
     }
 
     fn push_params(&self) {
@@ -901,10 +970,30 @@ impl App {
             }
         }
         // Without the engine the only way to silence everything is the output device itself.
-        let want = self.mute_all && !self.active();
-        if want != EP_MUTED.load(SeqCst) {
-            sys::set_endpoint_mute(want);
-            EP_MUTED.store(want, SeqCst);
+        if (self.mute_all && !self.active()) != self.ep_mute {
+            self.sync_endpoint_mute();
+        }
+    }
+
+    /// Also run on every refresh: the default output may have changed while muted.
+    fn sync_endpoint_mute(&mut self) {
+        self.ep_mute = self.mute_all && !self.active();
+        let want = if self.ep_mute {
+            // the default output, or the one about to become it while the virtual device still is
+            sys::default_id().filter(|d| self.virt.as_ref().map(|v| &v.id) != Some(d)).or(self.pinned.clone())
+        } else {
+            None
+        };
+        let Ok(mut v) = EP_MUTED.lock() else { return };
+        let before = v.clone();
+        v.retain(|id| Some(id) == want.as_ref() || !sys::set_endpoint_mute(id, false));
+        if let Some(w) = want {
+            if !v.contains(&w) && sys::set_endpoint_mute(&w, true) {
+                v.push(w);
+            }
+        }
+        if *v != before {
+            sys::set_guard_muted(&v);
         }
     }
 
@@ -1053,7 +1142,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_height, duck_step, engine_gain, parse_floats, remember, session_level};
+    use super::{content_height, default_to_set, duck_step, engine_gain, parse_floats, remember, session_level, volume_to_save, wanted_volume};
 
     #[test]
     fn boost_is_split_between_the_engine_and_the_session() {
@@ -1091,6 +1180,33 @@ mod tests {
             });
         });
         assert!((h - 120.0).abs() < 1.0, "{h}");
+    }
+
+    #[test]
+    fn a_new_app_is_not_boosted_by_the_others() {
+        assert_eq!(wanted_volume(1.0, 1.5, 0.35, true, None), 100.0); // never seen: its own volume
+        assert_eq!(wanted_volume(1.0, 1.5, 1.0, true, Some(40.0)), 40.0); // known: the remembered one
+        assert!((wanted_volume(1.0 / 1.5, 1.5, 1.0, false, Some(40.0)) - 100.0).abs() < 1e-3); // already set by us
+        assert!((wanted_volume(0.35, 1.0, 0.35, false, None) - 100.0).abs() < 1e-3); // ducked
+    }
+
+    #[test]
+    fn switching_off_keeps_the_boost_for_later() {
+        assert_eq!(volume_to_save(100.0, false, Some(150.0)), 150.0);
+        assert_eq!(volume_to_save(60.0, false, Some(150.0)), 60.0); // the user moved it
+        assert_eq!(volume_to_save(100.0, true, Some(150.0)), 100.0);
+        assert_eq!(volume_to_save(80.0, false, None), 80.0);
+    }
+
+    #[test]
+    fn default_output_follows_the_engine_without_the_lock() {
+        let f = |active, changed, lock, cur| default_to_set(active, changed, lock, cur, Some("cable"), Some("real"));
+        assert_eq!(f(true, true, false, "real"), Some("cable")); // engine starts
+        assert_eq!(f(false, true, false, "cable"), Some("real")); // engine stops or fails: never stay silent
+        assert_eq!(f(false, true, false, "other"), None); // picked in Windows
+        assert_eq!(f(true, false, false, "other"), None);
+        assert_eq!(f(true, false, true, "other"), Some("cable")); // locked
+        assert_eq!(f(false, false, true, "real"), None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 ; Installateur SysSound (Inno Setup 6). Compiler : ISCC.exe installer\SysSound.iss  (après cargo build --release)
-#define AppVer "0.2.0"
+#define AppVer "0.2.1"
 
 [Setup]
 AppName=SysSound
@@ -16,6 +16,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
+; The app and its guard refuse to be closed from outside: ask the user to quit SysSound first (install and uninstall)
+AppMutex=SysSound.SingleInstance
 CloseApplications=yes
 RestartApplications=no
 
