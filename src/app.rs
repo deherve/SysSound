@@ -39,34 +39,39 @@ struct Ctl {
 }
 static CTL: std::sync::Mutex<Ctl> = std::sync::Mutex::new(Ctl { restore: None, virt: None, out: None, target: None });
 
-// Hover flyout (layout D): opened by tray hover events, drawn by `App::flyout` in its own small window.
+// Flyout (layout D): opened by a click on the tray icon, drawn by `App::flyout` in its own small window.
 struct Fly {
     open: bool,
-    hidden: bool, // after a click on the icon, stay closed until the mouse leaves it
+    skip_up: bool, // a double click opened the window: its second button release must not reopen the flyout
     pos: (f32, f32), // top-centre of the tray icon, physical pixels
     left_at: Option<std::time::Instant>,
-    seen: Option<std::time::Instant>, // last hover event on the icon: a lost Leave event must not leave the panel open
+    seen: Option<std::time::Instant>, // last pointer event on the icon: a lost Leave event must not leave the panel open
 }
-/// Pointer on the tray icon: open the flyout (unless a click has just dismissed it).
-fn hover_on(rect: &tray_icon::Rect) {
+/// Left click on the tray icon: open the flyout, or close it.
+fn click_flyout(rect: &tray_icon::Rect) {
     if let Ok(mut f) = FLY.lock() {
-        if !f.hidden {
-            f.open = true;
-            f.pos = (rect.position.x as f32 + rect.size.width as f32 / 2.0, rect.position.y as f32);
-            f.left_at = None;
-            f.seen = Some(std::time::Instant::now());
+        if std::mem::take(&mut f.skip_up) {
+            return;
+        }
+        f.open = !f.open;
+        f.pos = (rect.position.x as f32 + rect.size.width as f32 / 2.0, rect.position.y as f32);
+        f.left_at = None;
+        f.seen = Some(std::time::Instant::now());
+    }
+}
+
+/// Pointer on the icon (`true`) or leaving it: only decides how long an open flyout stays.
+fn pointer_on_icon(on: bool) {
+    if let Ok(mut f) = FLY.lock() {
+        let now = std::time::Instant::now();
+        f.left_at = (!on).then_some(now);
+        if on {
+            f.seen = Some(now);
         }
     }
 }
 
-fn hover_off() {
-    if let Ok(mut f) = FLY.lock() {
-        f.hidden = false;
-        f.left_at = Some(std::time::Instant::now());
-    }
-}
-
-static FLY: std::sync::Mutex<Fly> = std::sync::Mutex::new(Fly { open: false, hidden: false, pos: (0.0, 0.0), left_at: None, seen: None });
+static FLY: std::sync::Mutex<Fly> = std::sync::Mutex::new(Fly { open: false, skip_up: false, pos: (0.0, 0.0), left_at: None, seen: None });
 
 // Short on-screen notice near the tray (drawn by `App::show_toast`).
 static TOAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
@@ -234,7 +239,6 @@ pub struct App {
     /// height available to the dashboard (the central panel scrolls when the window is smaller than the content)
     view_h: f32,
     fly_inside: bool,
-    polled_hover: bool,
     painted: bool,
     fly_h: f32,
     /// Some(frames drawn so far) while starting hidden in the tray (--tray)
@@ -300,7 +304,6 @@ impl Default for App {
             reset_armed: None,
             view_h: 600.0,
             fly_inside: false,
-            polled_hover: false,
             painted: false,
             fly_h: 200.0,
             start_hidden: None,
@@ -367,7 +370,6 @@ impl eframe::App for App {
             self.icon_set = sys::set_window_icon(&crate::icon::icon_rgba(64), 64);
         }
         self.tray_events(ctx);
-        self.poll_hover();
         // Explorer may not be ready at logon, so the tray icon can fail at first: retry until it exists.
         if self.tray.is_none() && std::env::var("EFRAME_SCREENSHOT_TO").is_err() && self.last_tray_try.elapsed().as_secs() >= 3 {
             self.last_tray_try = std::time::Instant::now();
@@ -449,7 +451,7 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// System-tray icon: left click opens the window, right click shows Open / On-Off / Quit.
+    /// System-tray icon: left click opens the flyout, double click the window, right click shows Open / On-Off / Quit.
     pub fn init_tray(&mut self, ctx: &egui::Context) {
         use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
         use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -462,7 +464,7 @@ impl App {
             return;
         }
         let Ok(icon) = tray_icon::Icon::from_rgba(crate::icon::icon_rgba(32), 32, 32) else { return };
-        let Ok(tray) = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("SysSound").with_icon(icon).build() else { return };
+        let Ok(tray) = TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("SysSound").with_icon(icon).build() else { return };
         let (tx, rx) = std::sync::mpsc::channel();
         let (id_open, id_toggle, id_quit, id_mute) = (open.id().clone(), toggle.id().clone(), quit.id().clone(), mute.id().clone());
         let (tx1, c1) = (tx.clone(), ctx.clone());
@@ -491,10 +493,14 @@ impl App {
         let c2 = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
             match e {
-                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
+                    click_flyout(&rect);
+                    c2.request_repaint();
+                }
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
                     if let Ok(mut f) = FLY.lock() {
                         f.open = false;
-                        f.hidden = true;
+                        f.skip_up = true;
                     }
                     sys::show_window();
                     let _ = tx.send(Tray::Open);
@@ -504,12 +510,12 @@ impl App {
                     tray_mute(); // middle click on the icon = mute / unmute everything
                     c2.request_repaint();
                 }
-                TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. } => {
-                    hover_on(&rect);
+                TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. } => {
+                    pointer_on_icon(true);
                     c2.request_repaint();
                 }
                 TrayIconEvent::Leave { .. } => {
-                    hover_off();
+                    pointer_on_icon(false);
                     c2.request_repaint();
                 }
                 _ => {}
@@ -572,7 +578,6 @@ impl App {
             }
             if open_main {
                 f.open = false;
-                f.hidden = true;
             }
         }
         self.fly_inside = inside;
@@ -583,23 +588,6 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-    }
-
-    /// Replacement taskbars send no hover events: compare the pointer with the icon rectangle. Does nothing with Explorer.
-    fn poll_hover(&mut self) {
-        let Some((tray, _, _)) = &self.tray else { return };
-        let over = sys::replacement_taskbar_cursor().and_then(|(x, y)| {
-            tray.rect().filter(|r| {
-                let (dx, dy) = (x as f64 - r.position.x, y as f64 - r.position.y);
-                dx >= 0.0 && dy >= 0.0 && dx < r.size.width as f64 && dy < r.size.height as f64
-            })
-        });
-        match &over {
-            Some(r) => hover_on(r),
-            None if self.polled_hover => hover_off(),
-            None => {}
-        }
-        self.polled_hover = over.is_some();
     }
 
     fn tray_events(&mut self, ctx: &egui::Context) {
@@ -1020,7 +1008,6 @@ impl App {
             let (x, y) = sys::cursor();
             if let Ok(mut f) = FLY.lock() {
                 f.open = true;
-                f.hidden = false;
                 f.pos = (x as f32, y as f32);
                 f.left_at = None;
                 f.seen = Some(std::time::Instant::now() + std::time::Duration::from_secs(6)); // time to move the pointer onto it

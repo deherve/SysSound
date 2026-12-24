@@ -4,6 +4,10 @@ Le numéro de version suit [SemVer](https://semver.org/lang/fr/). Chaque version
 
 Numérotation : on avance de 0.0.1 en 0.0.1 (0.1.1, 0.1.2 … 0.1.9), puis on repart sur 0.2.0 (0.2.1 … 0.2.9, puis 0.3.0, etc.). À chaque version : mettre à jour `version` dans `Cargo.toml` et `AppVer` dans `installer/SysSound.iss`, ajouter une entrée ici, tag `vX.Y.Z`, release GitHub avec l'installateur.
 
+## 0.2.0
+
+- L'aperçu rapide s'ouvre maintenant par un clic sur l'icône (un 2e clic le ferme), plus au simple survol. Double-clic : ouvre la fenêtre.
+
 ## 0.1.9
 
 - L'icône est maintenant dans le fichier de l'application : les barres des tâches et docks de remplacement (PearUI…) l'affichent au lieu d'une icône vide.
